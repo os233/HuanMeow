@@ -1,0 +1,12 @@
+# Local experiments, private evidence and handoff notes
+/.build/
+/.maa-dev/
+/.codex-attachments/
+/docs/handoff.md
+*.apk
+*.log
+
+# Python test artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
