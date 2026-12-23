@@ -1,0 +1,67 @@
+{
+  "LobbyProbe": {
+    "timeout": 15000,
+    "rate_limit": 500,
+    "next": ["LobbyReady"]
+  },
+  "LobbyReady": {
+    "recognition": {"type": "And", "param": {"all_of": ["LobbyInfoIcon", "LobbyTimeStrip", "LobbyGoldButton", "LobbyBalanceDigits", "LobbyFooter"]}},
+    "post_delay": 600,
+    "timeout": 2000,
+    "next": ["LobbyInfoTap"]
+  },
+  "LobbyInfoTap": {
+    "recognition": {"type": "And", "param": {"all_of": ["LobbyReady"]}},
+    "action": {"type": "Click", "param": {"target": [736, 369, 4, 4]}},
+    "pre_delay": 0,
+    "post_delay": 900,
+    "max_hit": 1,
+    "timeout": 4000,
+    "next": ["LobbyInfoOpen"]
+  },
+  "LobbyInfoOpen": {
+    "recognition": {"type": "And", "param": {"all_of": ["LobbyDialogBar", "LobbyDialogTitle", "LobbyDialogCross", "LobbyDialogBody"]}},
+    "post_delay": 1600,
+    "timeout": 2500,
+    "next": ["LobbyInfoClose"]
+  },
+  "LobbyInfoClose": {
+    "recognition": {"type": "And", "param": {"all_of": ["LobbyInfoOpen"]}},
+    "action": {"type": "Click", "param": {"target": [930, 130, 4, 4]}},
+    "pre_delay": 0,
+    "post_delay": 800,
+    "max_hit": 1,
+    "timeout": 4000,
+    "next": ["LobbyVisible"]
+  },
+  "LobbyVisible": {
+    "recognition": {"type": "And", "param": {"all_of": ["LobbyReady"]}}
+  },
+  "LobbyInfoIcon": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [727, 360, 24, 24], "lower": [0, 0, 0], "upper": [110, 110, 110], "count": 55}}
+  },
+  "LobbyTimeStrip": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [633, 351, 164, 39], "lower": [205, 205, 205], "upper": [255, 255, 255], "count": 4600}}
+  },
+  "LobbyGoldButton": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [1034, 292, 112, 35], "lower": [225, 175, 105], "upper": [255, 230, 175], "count": 2450}}
+  },
+  "LobbyBalanceDigits": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [677, 445, 165, 42], "lower": [230, 25, 75], "upper": [255, 137, 197], "count": 120}}
+  },
+  "LobbyFooter": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [643, 652, 545, 26], "lower": [198, 198, 198], "upper": [249, 249, 249], "count": 11500}}
+  },
+  "LobbyDialogBar": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [330, 108, 565, 38], "lower": [26, 30, 36], "upper": [42, 46, 54], "count": 19500}}
+  },
+  "LobbyDialogTitle": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [574, 151, 132, 40], "lower": [205, 205, 205], "upper": [255, 255, 255], "count": 860}}
+  },
+  "LobbyDialogCross": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [916, 112, 33, 38], "lower": [205, 205, 205], "upper": [255, 255, 255], "count": 185}}
+  },
+  "LobbyDialogBody": {
+    "recognition": {"type": "ColorMatch", "param": {"roi": [350, 219, 570, 155], "lower": [170, 170, 170], "upper": [255, 255, 255], "count": 10500}}
+  }
+}

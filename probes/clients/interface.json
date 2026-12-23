@@ -1,0 +1,31 @@
+{
+  "interface_version": 2,
+  "name": "HuanMeowClientProbe",
+  "label": "环喵客户端验证",
+  "welcome": "每轮只选一个已安装的客户端。启动观察任务只启动并等待 30 秒。大厅触控仅供 MuMu 可信屏实验，需先手动进入免费大厅，单独运行。遇到排队、计时或付费提示请停止并关闭目标应用。",
+  "controller": [
+    { "name": "Android", "type": "Adb" }
+  ],
+  "resource": [
+    { "name": "Clients", "path": ["./resource"] }
+  ],
+  "task": [
+    {
+      "name": "LaunchNative",
+      "label": "原生异环官服 · 仅启动观察",
+      "entry": "LaunchNative"
+    },
+    {
+      "name": "LaunchCloud",
+      "label": "云异环 · 仅启动观察",
+      "entry": "LaunchCloud"
+    },
+    {
+      "name": "LobbyProbe",
+      "label": "云异环 · 大厅触控验证",
+      "description": "仅用于 MuMu 可信虚拟屏 1920×1080、480 dpi。先手动进入免费大厅，取消勾选启动任务，再单独运行。探针打开计费说明，识别弹窗后关闭并核对大厅。",
+      "entry": "LobbyProbe",
+      "default_check": false
+    }
+  ]
+}

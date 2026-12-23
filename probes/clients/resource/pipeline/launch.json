@@ -1,0 +1,16 @@
+{
+  "LaunchNative": {
+    "action": {
+      "type": "StartApp",
+      "param": { "package": "com.hottagames.yh.laohu" }
+    },
+    "post_delay": 30000
+  },
+  "LaunchCloud": {
+    "action": {
+      "type": "StartApp",
+      "param": { "package": "com.pwrd.cloud.yh.laohu" }
+    },
+    "post_delay": 30000
+  }
+}
