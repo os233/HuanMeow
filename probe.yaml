@@ -1,0 +1,13 @@
+assets: .
+include:
+  - interface.json
+  - resource/**
+app:
+  id: huanmeowprobe
+  label: 环喵后台验证
+display:
+  foreground: false
+  presets:
+    - width: 1280
+      height: 720
+      dpi: 240

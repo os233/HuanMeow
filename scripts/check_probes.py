@@ -39,7 +39,16 @@ def check_recognition(rule, where, nodes):
     if rule["type"] == "And":
         params = required_list(rule.get("param"), "all_of", f"{where}.param")
         for index, child in enumerate(params):
-            check_recognition(child, f"{where}.param.all_of[{index}]", nodes)
+            location = f"{where}.param.all_of[{index}]"
+            # MaaFramework 6.0.0 treated bare type/param children as DirectHit.
+            if not isinstance(child, str):
+                raise ValueError(f"{location}: expected a named recognition node")
+            check_target(child, location, nodes)
+            target = nodes[child][1].get("recognition")
+            if not isinstance(target, dict) or not target.get("type"):
+                raise ValueError(f"{location}: {child!r} needs an explicit recognition type")
+            if target["type"] == "DirectHit":
+                raise ValueError(f"{location}: {child!r} uses unconditional DirectHit")
 
 
 def check_target(target, where, nodes):

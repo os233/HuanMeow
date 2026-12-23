@@ -7,15 +7,19 @@
 从仓库根目录运行，建议使用 Python 3.12。资源检查仅使用标准库，完整测试需要 Pillow。以下命令不会连接设备。
 
 ```powershell
-python -B scripts/check_probes.py probes/clients
-if ($LASTEXITCODE) { throw 'Client resource check failed' }
+python -B scripts/check_probes.py
+if ($LASTEXITCODE) { throw 'Resource check failed' }
+python -B -m unittest discover -s tests
+if ($LASTEXITCODE) { throw 'Input probe tests failed' }
 python -B -m unittest discover -s probes/clients/experiments -p "test_*.py"
 if ($LASTEXITCODE) { throw 'Offline tests failed' }
 git diff --check
 git diff --cached --check
 ```
 
-客户端资源基线为 3 个任务、17 个节点。显式传入 `probes/clients`，避免检查未随仓库提供的根目录输入测试资源。干净检出缺少私有回放样本时，部分测试会跳过。请分别报告通过、跳过和失败数量，不要上传样本来消除跳过项。
+两套 PI 资源独立校验。根目录[配方](probe.yaml)和[输入测试探针](resource/pipeline/probe.json)仅面向 MaaFw 输入测试应用，包含 3 个任务、8 个节点。客户端资源位于 [probes/clients](probes/clients/interface.json)，包含 3 个任务、17 个节点。单独检查时可向校验脚本传入 `.` 或 `probes/clients`。
+
+在 `And.param.all_of` 中只引用具名识别节点。MaaFramework 6.0.0 曾将裸 `type/param` 对象解析成无条件命中的 `DirectHit`。根目录的 `FocusProbe` 用浅色背景和提示文字区域两项颜色条件限制点击，颜色条件无法证明窗口归属。干净检出缺少私有回放样本时，部分测试会跳过。请分别报告通过、跳过和失败数量，不要上传样本来消除跳过项。
 
 修改宿主前请先核对 [MaaFwApp 补丁顺序和已知测试失败](probes/clients/PATCHES.md)。资源引用检查无法确认运行时识别效果，触控改动需同时覆盖允许和拒绝路径。拒绝路径应断言没有后续点击。
 

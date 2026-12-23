@@ -1,0 +1,28 @@
+{
+  "interface_version": 2,
+  "name": "HuanMeowProbe",
+  "label": "环喵 · 后台验证",
+  "controller": [
+    { "name": "Android", "type": "Adb" }
+  ],
+  "resource": [
+    { "name": "Probe", "path": ["./resource"] }
+  ],
+  "task": [
+    {
+      "name": "LaunchInputTest",
+      "label": "启动 MaaFw 输入测试（0B-01）",
+      "entry": "LaunchInputTest"
+    },
+    {
+      "name": "WatchdogControl",
+      "label": "启动后等待 8 秒（0B-02）",
+      "entry": "WatchdogControl"
+    },
+    {
+      "name": "FocusProbe",
+      "label": "交替点击输入框（0B-02）",
+      "entry": "FocusProbe"
+    }
+  ]
+}

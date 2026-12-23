@@ -1,0 +1,71 @@
+{
+  "LaunchInputTest": {
+    "action": {
+      "type": "StartApp",
+      "param": {
+        "package": "com.aliothmoon.maafw.testapp"
+      }
+    },
+    "post_delay": 3000
+  },
+  "WatchdogControl": {
+    "action": {
+      "type": "StartApp",
+      "param": { "package": "com.aliothmoon.maafw.testapp" }
+    },
+    "post_delay": 8000
+  },
+  "FocusProbe": {
+    "action": {
+      "type": "StartApp",
+      "param": { "package": "com.aliothmoon.maafw.testapp" }
+    },
+    "post_delay": 3000,
+    "next": ["FocusNormal"]
+  },
+  "InputPage": {
+    "recognition": {
+      "type": "And",
+      "param": {
+        "all_of": ["InputBackground", "InputHint"]
+      }
+    }
+  },
+  "InputBackground": {
+    "recognition": {
+      "type": "ColorMatch",
+      "param": {
+        "roi": [700, 80, 100, 500],
+        "lower": [245, 245, 245],
+        "upper": [255, 255, 255],
+        "count": 46000
+      }
+    }
+  },
+  "InputHint": {
+    "recognition": {
+      "type": "ColorMatch",
+      "param": {
+        "roi": [32, 80, 220, 120],
+        "lower": [60, 60, 60],
+        "upper": [180, 180, 180],
+        "count": 100
+      }
+    }
+  },
+  "FocusNormal": {
+    "recognition": { "type": "And", "param": { "all_of": ["InputPage"] } },
+    "action": { "type": "Click", "param": { "target": [360, 140, 10, 10] } },
+    "max_hit": 10,
+    "post_delay": 800,
+    "timeout": 3000,
+    "next": ["FocusPassword"]
+  },
+  "FocusPassword": {
+    "recognition": { "type": "And", "param": { "all_of": ["InputPage"] } },
+    "action": { "type": "Click", "param": { "target": [360, 360, 10, 10] } },
+    "post_delay": 800,
+    "timeout": 3000,
+    "next": ["FocusNormal", "InputPage"]
+  }
+}
