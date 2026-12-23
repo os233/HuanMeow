@@ -68,6 +68,8 @@ if ($LASTEXITCODE -or $tree -ne 'dd2b452d4ed00df516c45c9e0ba7af6fd5c54b69') {
 
 ## 离线构建与验证
 
+先在仓库根目录运行 `python -B -m unittest discover -s probes/clients/experiments -p test_lobby_probe.py`。v24 按原始字节打包，根目录 `.gitattributes` 将客户端 `lobby.json` 固定为 CRLF，其余 PI JSON 固定为 LF。已有工作区可能保留旧换行，摘要不符时请用干净的 Git 检出复核。更新资源版本时同步复核测试中的三份摘要和控制端绑定的 APK。
+
 需已缓存上游 Gradle Wrapper、构建依赖、Android SDK、NDK 28.0.13004108，以及 MaaFramework v6.0.0 的 Android aarch64 和 x86_64 压缩包。将两份压缩包放入新副本根目录的 `.maa-cache/`。以下命令在同一个 PowerShell 会话执行，仅使用[客户端配方](profile-mumu.yaml)。版本覆盖脚本留在隔离目录，避免修改上游构建文件。
 
 ```powershell

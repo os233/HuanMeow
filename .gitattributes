@@ -1,0 +1,9 @@
+# Keep both PI bundles independent of core.autocrlf.
+/interface.json text eol=lf
+/probe.yaml text eol=lf
+/resource/**/*.json text eol=lf
+/probes/clients/interface.json text eol=lf
+/probes/clients/profile*.yaml text eol=lf
+/probes/clients/resource/**/*.json text eol=lf
+# The pinned v24 APK embeds this file with CRLF. Preserve its exact bytes.
+/probes/clients/resource/pipeline/lobby.json text eol=crlf
