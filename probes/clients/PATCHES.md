@@ -10,6 +10,8 @@
 
 ## 应用顺序
 
+补丁链中的可信屏交接另见 [MuMu 准备脚本、离线测试与恢复说明](experiments/Prepare-MuMuScreen.md)。构建与单测不需要连接设备或运行准备脚本。
+
 | 顺序 | 补丁 | 作用 |
 | --- | --- | --- |
 | 1 | [cloud-repin](maafwapp-v0.3.0-cloud-repin.patch) | 跟踪云客户端任务并处理窗口迁屏 |
