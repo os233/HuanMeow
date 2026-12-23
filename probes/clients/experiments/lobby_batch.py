@@ -12,8 +12,8 @@ import subprocess
 import sys
 import time
 
-from lobby_guard import Alarm, Binding, HOST, PACKAGE, require
-from watch_lobby import device_options, now_ms, processes, stop, verify
+from lobby_guard import Alarm, Binding, HOST, require
+from watch_lobby import EXIT_BINDING_CHANGED, device_options, now_ms, processes, stop, verify
 
 APP = HOST.split("/")[0]
 ROOT = Path(__file__).resolve().parent
@@ -200,13 +200,9 @@ def batch(args, shell, spawn=launch):
     except BaseException:
         # A dead or frozen watcher cannot be trusted to perform its own stop.
         try:
-            if proc is None or proc.poll() is None:
-                stop(shell, b)
-            else:
-                table = processes(shell)
-                require(table.get(b.system) == "system_server", "device changed")
-                if any(name.split(":")[0] == PACKAGE for name in table.values()):
-                    stop(shell, b)
+            # Never override an explicit identity conflict with a later snapshot.
+            require(proc is None or proc.poll() != EXIT_BINDING_CHANGED, "watcher lost binding")
+            stop(shell, b)
             print("batch aborted, client exit verified", file=sys.stderr, flush=True)
         except Exception as exc:
             raise Alarm("STOP UNVERIFIED: " + str(exc)) from exc

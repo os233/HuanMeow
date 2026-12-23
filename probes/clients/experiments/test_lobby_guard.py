@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from lobby_guard import Alarm, Binding, Guard, HOST, LOBBY, PACKAGE, millis, page, replay
-from watch_lobby import consume, protected
+from watch_lobby import consume, processes, protected, verify
 
 B = Binding(47, 49, 190, 61968, 62228, 16622)
 HIT = f"12-23 21:06:00.156 16622 1 I input_interaction: Interaction with: abc {LOBBY}, PointerEventDispatcher49,"
@@ -100,12 +100,12 @@ class GuardTests(unittest.TestCase):
 
             def fake(cmd):
                 commands.append(cmd)
-                return ACTIVE if len(commands) == 1 else TABLE
+                return ACTIVE if len(commands) <= 2 else TABLE
 
             with redirect_stderr(StringIO()), self.assertRaises(type(error)):
                 protected(fake, B, lambda: self.fail_monitor(error))
-            self.assertEqual(commands, ["ps -A -o PID,NAME", "am force-stop --user 0 " + PACKAGE,
-                                        "ps -A -o PID,NAME"])
+            self.assertEqual(commands, ["ps -A -o PID,NAME", "ps -A -o PID,NAME",
+                                        "am force-stop --user 0 " + PACKAGE, "ps -A -o PID,NAME"])
 
     @staticmethod
     def fail_monitor(error):
@@ -113,16 +113,34 @@ class GuardTests(unittest.TestCase):
 
     def test_unverified_stop(self):
         for after in (ACTIVE, TABLE + f"123 {PACKAGE}:child\n", ""):
-            results = iter([ACTIVE, ""] + [after] * 5)
+            results = iter([ACTIVE, ACTIVE, ""] + [after] * 5)
             with patch("watch_lobby.time.sleep"), self.assertRaisesRegex(Alarm, "STOP UNVERIFIED"):
                 protected(lambda cmd: next(results), B, lambda: self.fail_monitor(Alarm("lost")))
 
     def test_stop_timeout_still_checks_processes(self):
-        shell = Mock(side_effect=[ACTIVE, subprocess.TimeoutExpired("stop", 2), TABLE])
+        shell = Mock(side_effect=[ACTIVE, ACTIVE, subprocess.TimeoutExpired("stop", 2), TABLE])
         with redirect_stderr(StringIO()) as log, self.assertRaisesRegex(Alarm, "lost"):
             protected(shell, B, lambda: self.fail_monitor(Alarm("lost")))
-        self.assertEqual(shell.call_count, 3)
+        self.assertEqual(shell.call_count, 4)
         self.assertIn("client exit verified", log.getvalue())
+
+    def test_changed_sample_cannot_be_reauthorized(self):
+        shell = Mock(side_effect=[ACTIVE, ACTIVE.replace(str(B.system), "999"), ACTIVE])
+        with self.assertRaisesRegex(Alarm, "system changed"):
+            protected(shell, B, lambda: verify(processes(shell), B))
+        self.assertEqual([c.args[0] for c in shell.call_args_list], ["ps -A -o PID,NAME"] * 2)
+
+    def test_stop_requires_fresh_unambiguous_binding(self):
+        for snapshot in (ACTIVE.replace(str(B.system), "999"), ACTIVE.replace(str(B.service), "999"),
+                         ACTIVE.replace(str(B.client), "999"), ACTIVE + f"999 {PACKAGE}\n",
+                         TABLE + f"999 {PACKAGE}:child\n", ACTIVE + f"{B.client} other\n",
+                         TABLE + "999 system_server\n", "", ConnectionError("offline"), TABLE):
+            with self.subTest(snapshot=snapshot), redirect_stderr(StringIO()):
+                shell = Mock(side_effect=[ACTIVE, snapshot])
+                with self.assertRaises(Alarm) as caught:
+                    protected(shell, B, lambda: self.fail_monitor(Alarm("lost")))
+                self.assertEqual(str(caught.exception) == "lost", snapshot == TABLE)
+                self.assertEqual([c.args[0] for c in shell.call_args_list], ["ps -A -o PID,NAME"] * 2)
 
     def test_wrong_lease_no_stop(self):
         calls = []
@@ -203,7 +221,7 @@ class IncidentTests(unittest.TestCase):
 
         def fake(cmd):
             commands.append(cmd)
-            return ACTIVE if len(commands) == 1 else TABLE
+            return ACTIVE if len(commands) <= 2 else TABLE
 
         def incident():
             g = Guard(B)
@@ -215,4 +233,5 @@ class IncidentTests(unittest.TestCase):
 
         with redirect_stderr(StringIO()), self.assertRaisesRegex(Alarm, "extra system"):
             protected(fake, B, incident)
-        self.assertEqual(commands[1:], ["am force-stop --user 0 " + PACKAGE, "ps -A -o PID,NAME"])
+        self.assertEqual(commands[1:], ["ps -A -o PID,NAME", "am force-stop --user 0 " + PACKAGE,
+                                        "ps -A -o PID,NAME"])

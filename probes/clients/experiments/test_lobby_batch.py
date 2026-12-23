@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import lobby_batch as batch
-from lobby_guard import Alarm, Guard, HOST, LOBBY, millis
+from lobby_guard import Alarm, Guard, HOST, LOBBY, PACKAGE, millis
 from test_lobby_guard import ACTIVE, B, DATA, DOWN, HIT, TABLE
 from watch_lobby import consume, protected
 
@@ -35,7 +35,7 @@ class Device:
     def shell(self, cmd):
         if cmd == "ps -A -o PID,NAME":
             return ACTIVE if self.alive else TABLE
-        if cmd == "am force-stop --user 0 " + batch.PACKAGE:
+        if cmd == "am force-stop --user 0 " + PACKAGE:
             self.stops += 1
             self.alive = self.stuck
             return ""
@@ -82,8 +82,8 @@ class FakeWatcher:
         fault = self.fault if self.number == 2 else ""
         if fault == "no-ready":
             return None
-        if fault == "transition-exit":
-            self.code = 1
+        if fault in ("transition-exit", "binding-changed"):
+            self.code = batch.EXIT_BINDING_CHANGED if fault == "binding-changed" else 1
             return self.code
         if fault == "replay":
             self.emit("READY")
@@ -105,7 +105,7 @@ class FakeWatcher:
             if self.finished is None:
                 self.finished = d.now
             if fault == "late-input":
-                d.shell("am force-stop --user 0 " + batch.PACKAGE)
+                d.shell("am force-stop --user 0 " + PACKAGE)
                 self.code = 1
             elif d.now - self.finished >= 2000:
                 if fault != "no-pass":
@@ -178,6 +178,32 @@ class BatchTests(unittest.TestCase):
                 if fault in ("hang", "no-ready"):
                     self.assertEqual(d.kills, 1)
 
+    def test_watcher_binding_loss_vetoes_controller_stop(self):
+        d = Device(self.root)
+        d.fault = "binding-changed"
+        with self.assertRaisesRegex(Alarm, "STOP UNVERIFIED: watcher lost binding"):
+            self.simulate(d)
+        self.assertEqual((d.taps, d.stops), (1, 0))
+
+    def test_fallback_never_stops_replacement_client(self):
+        for fault in ("no-ready", "transition-exit"):
+            with self.subTest(fault=fault):
+                root = self.root / fault
+                root.mkdir()
+                d = Device(root)
+                d.fault = fault
+                original = d.shell
+
+                def replaced(cmd):
+                    if cmd == "ps -A -o PID,NAME" and d.taps:
+                        return ACTIVE.replace(str(B.client), "999")
+                    return original(cmd)
+
+                d.shell = replaced
+                with self.assertRaisesRegex(Alarm, "STOP UNVERIFIED: client changed"):
+                    self.simulate(d)
+                self.assertEqual((d.taps, d.stops), (1, 0))
+
     def test_unverified_exit(self):
         d = Device(self.root)
         d.fault, d.stuck = "dead", True
@@ -199,7 +225,8 @@ class BatchTests(unittest.TestCase):
         d.shell = disconnected
         with self.assertRaisesRegex(Alarm, "STOP UNVERIFIED: device offline"):
             self.simulate(d)
-        self.assertIn("am force-stop --user 0 " + batch.PACKAGE, attempted)
+        self.assertEqual(attempted[-1], "ps -A -o PID,NAME")
+        self.assertNotIn("am force-stop --user 0 " + PACKAGE, attempted)
         self.assertEqual((d.launched, d.taps, d.kills), (1, 1, 1))
         self.assertFalse((d.args.output / "r02/armed").exists())
         self.assertFalse((d.args.output / "r03").exists())
@@ -387,7 +414,7 @@ def incident_child(done, mode):
             return "line", f"HuanGuard: offline-{batch.now_ms()}-lobby"
 
     def shell(cmd):
-        if cmd == "am force-stop --user 0 " + batch.PACKAGE:
+        if cmd == "am force-stop --user 0 " + PACKAGE:
             (folder / "stop-command").touch()
             return ""
         if cmd == "ps -A -o PID,NAME":

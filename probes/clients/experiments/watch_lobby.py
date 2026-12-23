@@ -18,6 +18,8 @@ from PIL import Image
 
 from lobby_guard import Alarm, Binding, Guard, HOST, PACKAGE, page, require
 
+EXIT_BINDING_CHANGED = 42
+
 
 def processes(shell):
     lines = shell("ps -A -o PID,NAME").splitlines()
@@ -26,20 +28,40 @@ def processes(shell):
     for line in lines[1:]:
         if line.strip():
             pid, name = line.split(maxsplit=1)
-            table[int(pid)] = name.strip()
+            pid = int(pid)
+            require(pid > 0 and pid not in table, "invalid process id")
+            table[pid] = name.strip()
     require("system_server" in table.values(), "incomplete process list")
     return table
 
 
+class BindingChanged(Alarm):
+    """A later matching snapshot cannot renew a lost process binding."""
+
+
+def verify_process(table, pid, name, label):
+    if [key for key, value in table.items() if value == name] != [pid]:
+        raise BindingChanged(label + " changed")
+
+
 def verify(table, b):
-    require(table.get(b.system) == "system_server", "system changed")
-    require(table.get(b.service) == HOST.split("/")[0] + ":shizuku_service", "service changed")
-    require(table.get(b.client) == PACKAGE, "client changed")
+    verify_process(table, b.system, "system_server", "system")
+    verify_process(table, b.service, HOST.split("/")[0] + ":shizuku_service", "service")
+    verify_process(table, b.client, PACKAGE, "client")
+
+
+def client_exited(table, binding):
+    verify_process(table, binding.system, "system_server", "system")
+    return not any(name.split(":")[0] == PACKAGE for name in table.values())
 
 
 def stop(shell, binding):
-    # The initial lease has already been verified. Do not wait for another
-    # dumpsys (which may itself be stuck) before sending the emergency stop.
+    # A watcher may already have stopped the client, or the endpoint may
+    # have changed. Never authorize a package-wide stop from the initial ps.
+    table = processes(shell)
+    if client_exited(table, binding):
+        return
+    verify(table, binding)
     failure = None
     try:
         shell("am force-stop --user 0 " + PACKAGE)
@@ -47,9 +69,7 @@ def stop(shell, binding):
         # A timed-out host command may already have reached Android.
         failure = exc
     for _ in range(5):
-        table = processes(shell)
-        require(table.get(binding.system) == "system_server", "device changed during stop")
-        if not any(name.split(":")[0] == PACKAGE for name in table.values()):
+        if client_exited(processes(shell), binding):
             if failure:
                 print("force-stop command failed:", failure, file=sys.stderr, flush=True)
             return
@@ -61,9 +81,13 @@ def protected(shell, binding, monitor):
     verify(processes(shell), binding)
     try:
         monitor()
+    except BindingChanged:
+        raise
     except BaseException:
         try:
             stop(shell, binding)
+        except BindingChanged:
+            raise
         except Exception as exc:
             raise Alarm("STOP UNVERIFIED: " + str(exc)) from exc
         print("client exit verified", file=sys.stderr, flush=True)
@@ -239,4 +263,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BindingChanged as exc:
+        print("STOP UNVERIFIED:", exc, file=sys.stderr)
+        sys.exit(EXIT_BINDING_CHANGED)
