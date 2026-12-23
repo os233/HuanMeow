@@ -3,8 +3,15 @@
 /.maa-dev/
 /.codex-attachments/
 /docs/handoff.md
+/docs/assets/icon.jpg
+/probes/clients/experiments/mumu-v21.md
 *.apk
 *.log
+
+# Retired MuMu variants. Keep the active patch chain and new patches visible.
+/probes/clients/experiments/player-resize-v8.patch
+/probes/clients/experiments/mumu-focus-v11.patch
+/probes/clients/experiments/mumu-focus-v12.patch
 
 # Python test artifacts
 __pycache__/
