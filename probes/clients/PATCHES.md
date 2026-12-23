@@ -21,6 +21,7 @@
 | 5 | [v20](experiments/mumu-target-v20.patch) | 按包名、屏号和任务号登记目标，限制复用 |
 | 6 | [v21](experiments/mumu-input-v21.patch) | 保护任务与预览触控，目标失效时取消手势 |
 | 7 | [v22](experiments/mumu-focus-v22.patch) | 严格解析焦点快照，拒绝缺失、冲突和错序字段 |
+| 8 | [分辨率预设测试](experiments/resolution-presets-test.patch) | 仅修改上游 ResolutionPresetsTest，分开验证内置档位和环喵配方 |
 
 只构建完整链。v19 依赖 v15 的上下文，完成后 `app/src/main/native/launcher.c` 应与上游完全相同。不要混入 v8、v11、v12 或按文件名排序通配应用。失败时丢弃本次隔离副本，另建干净副本重试，保留原工作区。
 
@@ -46,6 +47,7 @@ $chain = @(
     'experiments/mumu-target-v20.patch'
     'experiments/mumu-input-v21.patch'
     'experiments/mumu-focus-v22.patch'
+    'experiments/resolution-presets-test.patch'
 )
 foreach ($name in $chain) {
     $patch = (Resolve-Path "probes/clients/$name").Path
@@ -59,12 +61,12 @@ git -C $source diff --cached --check
 if ($LASTEXITCODE) { throw 'Invalid diff' }
 git -C $source diff --cached --stat
 $tree = git -C $source write-tree
-if ($LASTEXITCODE -or $tree -ne 'dd2b452d4ed00df516c45c9e0ba7af6fd5c54b69') {
+if ($LASTEXITCODE -or $tree -ne 'd112b7ee681c4dc19fede4a263ca1ec081ff4668') {
     throw 'Unexpected patched tree'
 }
 ```
 
-预期共改动 15 个文件，新增 823 行，删除 18 行。补丁以 LF 保存，空白上下文行的单个前导空格属于统一差异格式。检查新增代码空白使用上面的 `--whitespace=error` 和宿主副本的 `diff --cached --check`。
+预期共改动 16 个文件，新增 846 行，删除 23 行。第八个补丁只涉及 `app/src/test/`，运行时代码仍止于 v22。补丁以 LF 保存，空白上下文行的单个前导空格属于统一差异格式。检查新增代码空白使用上面的 `--whitespace=error` 和宿主副本的 `diff --cached --check`。
 
 ## 离线构建与验证
 
@@ -117,9 +119,42 @@ try {
     Copy-Item app/build/test-results/testDebugUnitTest ../mumu-tests -Recurse -ErrorAction Stop
     $env:PI_PROFILE = $null
     .\gradlew.bat @common :app:testDebugUnitTest --rerun
-    Write-Output "MuMu exit $mumuExit, default exit $LASTEXITCODE"
+    $defaultExit = $LASTEXITCODE
+    if ($mumuExit -or $defaultExit) { throw "MuMu exit $mumuExit, default exit $defaultExit" }
 } finally { Pop-Location }
 ```
+
+### 分辨率预设回归
+
+上游 [ResolutionPresetsTest](https://github.com/Aliothmoon/MaaFwApp/blob/v0.3.0/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt) 第 19、25 行假定内置档位始终可选。只应用前七个补丁时，MuMu 定向测试可复现 4 项中 2 项失败。第八个补丁保留内置 ID 和解析异常测试，按请求的配方独立断言 BuildConfig 编码、完整可选列表、默认档位、按 ID 选择和失效回退。
+
+| `PI_PROFILE` | 可选档位，首项为默认 | 请求 `1920x1080@280` |
+| --- | --- | --- |
+| 清空，且无 `local.properties` 的 `pi.profile` 覆盖 | 1280×720@240、1920×1080@280 | 命中第二档 |
+| `probes/clients/profile-mumu.yaml` | 1920×1080@480 | 回退到 480 dpi |
+| `probes/clients/profile.yaml` 或根目录 `probe.yaml` | 1280×720@240 | 回退到 240 dpi |
+
+测试以 `PI_PROFILE` 文件名选择预期。保留表中的原名，其他文件名走内置档位断言。切换配方时用 `--rerun` 强制运行测试。下面沿用上节的工具链变量、`$source`、`$init` 和 `$common`，从环喵根目录执行，先保存全量测试报告。
+
+```powershell
+$previousProfile = $env:PI_PROFILE
+$root = (Get-Location).Path
+Push-Location $source
+try {
+    foreach ($name in @('probes/clients/profile-mumu.yaml','probes/clients/profile.yaml','probe.yaml',$null)) {
+        $env:PI_PROFILE = if ($name) { (Resolve-Path (Join-Path $root $name)).Path } else { $null }
+        $options = @()
+        if ($name -eq 'probes/clients/profile-mumu.yaml') { $options = @('-I', $init) }
+        .\gradlew.bat @common @options :app:testDebugUnitTest --rerun --tests '*ResolutionPresetsTest'
+        if ($LASTEXITCODE) { throw "Preset regression failed for $name" }
+    }
+} finally {
+    $env:PI_PROFILE = $previousProfile
+    Pop-Location
+}
+```
+
+反例只改临时副本。将 MuMu 配方复制到隔离目录，保留文件名 `profile-mumu.yaml`，把 `assets` 指向原 `probes/clients` 绝对路径，将 `dpi` 改为 320。用临时路径设置 `PI_PROFILE`，带 `-I $init` 重跑上述定向命令。检查 JUnit XML 中的预期 480 与实际 320，构建准备失败或未发现测试均不算通过。
 
 ### 两个 DEX 的复现与定位
 
@@ -136,10 +171,10 @@ try {
 
 | 检查 | 通过 | 跳过 | 失败 |
 | --- | ---: | ---: | ---: |
-| MuMu 构建与定向单测 | 31 | 0 | 0 |
-| MuMu 全量单测 | 1279 | 4 | 2 |
+| MuMu 构建与定向单测 | 35 | 0 | 0 |
+| MuMu 全量单测 | 1281 | 4 | 0 |
 | 默认全量单测 | 1280 | 5 | 0 |
 
-MuMu 全量退出码为 1。[ResolutionPresetsTest](https://github.com/Aliothmoon/MaaFwApp/blob/v0.3.0/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt) 第 19、25 行预期内置档位，MuMu 配方覆盖为 1920×1080、480 dpi。两项断言与整理前的 v24 一致。默认对照退出码为 0。
+两次全量测试均退出 0，四个预设测试都实际执行。单独运行预设测试时，默认、MuMu、普通客户端和根目录输入探针各通过 4 项。临时 320 dpi 反例退出 1，两项断言捕获了错误密度。
 
-本机产物包名为 `com.aliothmoon.maafw.huanmeowclients`，versionCode 为 24。验签通过，`assets/pi.zip` 中的入口和两份 Pipeline 与客户端源码逐字节一致。APK SHA-256 为 `62443281f6e03bb3bc5221f27b1e2a3f7e3f8c12605c9708a60778bd5367c485`，与整理前一致。未验证设备端行为。
+本机产物包名为 `com.aliothmoon.maafw.huanmeowclients`，versionCode 为 24。验签通过，`assets/pi.zip` 中的入口和两份 Pipeline 与客户端源码逐字节一致。加入测试补丁前后的非增量构建整包摘要相同。历史设备包 SHA-256 仍为 `62443281f6e03bb3bc5221f27b1e2a3f7e3f8c12605c9708a60778bd5367c485`。未验证设备端行为。

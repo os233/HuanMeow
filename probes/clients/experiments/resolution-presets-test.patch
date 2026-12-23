@@ -1,0 +1,55 @@
+diff --git a/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt b/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt
+index 62dc7a7..0e5017a 100644
+--- a/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt
++++ b/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt
+@@ -1,10 +1,20 @@
+ package com.aliothmoon.maafw.runner
+ 
++import com.aliothmoon.maafw.BuildConfig
++import java.io.File
+ import org.junit.Assert.assertEquals
+ import org.junit.Test
+ 
+ class ResolutionPresetsTest {
+ 
++    // Select the contract from the requested profile, never from the generated presets.
++    private val configured = when (System.getenv("PI_PROFILE")?.let { File(it).name }) {
++        "profile-mumu.yaml" -> ResolutionPreset("1080P", DisplayResolution(1920, 1080), 480)
++        "profile.yaml", "probe.yaml" -> ResolutionPreset("720P", DisplayResolution(1280, 720), 240)
++        else -> null
++    }
++    private val expected = configured?.let { listOf(it) } ?: ResolutionPresets.builtIn
++
+     @Test
+     fun `内置两档是 720P@240 与 1080P@280`() {
+         assertEquals(
+@@ -13,16 +23,24 @@ class ResolutionPresetsTest {
+         )
+     }
+ 
+-    /** 没配 profile 时 BuildConfig 给空数组，列表就是内置两档，第一项是默认 */
+     @Test
+-    fun `未配置时用内置预设`() {
+-        assertEquals(ResolutionPresets.builtIn, ResolutionPresets.available)
+-        assertEquals(ResolutionPresets.builtIn.first(), ResolutionPresets.default)
++    fun `配方整体替换内置两档，未配置时使用内置预设`() {
++        val encoded = listOfNotNull(configured).map {
++            "${it.label}|${it.resolution.width}|${it.resolution.height}|${it.dpi}"
++        }
++        assertEquals(encoded, BuildConfig.MAFW_RESOLUTION_PRESETS.toList())
++        assertEquals(expected, ResolutionPresets.available)
++        assertEquals(expected.first(), ResolutionPresets.default)
+     }
+ 
+     @Test
+     fun `按 id 取预设，找不到或为空落到默认档`() {
+-        assertEquals(ResolutionPresets.builtIn[1], ResolutionPresets.resolve("1920x1080@280"))
++        for (preset in expected) {
++            assertEquals(preset, ResolutionPresets.resolve(preset.id))
++        }
++        // The old 280 dpi id is selectable only with the built-in pair.
++        assertEquals(configured ?: ResolutionPresets.builtIn[1], ResolutionPresets.resolve("1920x1080@280"))
++        assertEquals(expected.first(), ResolutionPresets.resolve("1920x1080@480"))
+         assertEquals(ResolutionPresets.default, ResolutionPresets.resolve(""))
+         assertEquals(ResolutionPresets.default, ResolutionPresets.resolve(null))
+         // 同尺寸换了 dpi 就是另一档：profile 改了 dpi，旧选择回到默认

@@ -17,8 +17,8 @@ try {
     if ((Get-Content .maafwversion -Raw).Trim() -ne 'v6.0.0') { throw 'Wrong MaaFramework version' }
     if (!(Test-Path -LiteralPath .git)) { throw 'Expected an isolated host checkout' }
     $tree = git write-tree
-    if ($LASTEXITCODE -or $tree -ne 'dd2b452d4ed00df516c45c9e0ba7af6fd5c54b69') {
-        throw 'Expected the seven staged host patches from PATCHES.md'
+    if ($LASTEXITCODE -or $tree -ne 'd112b7ee681c4dc19fede4a263ca1ec081ff4668') {
+        throw 'Expected the eight staged host patches from PATCHES.md'
     }
     $changes = git status --porcelain
     if ($LASTEXITCODE -or ($changes -match '^.[^ ]')) { throw 'Unexpected unstaged or untracked host files' }
@@ -29,7 +29,7 @@ try {
                  $cache, '-Pkotlin.incremental=false', '-I', $init)
     .\gradlew.bat @options :app:packageDebug --rerun :app:assembleDebug :app:testDebugUnitTest --rerun `
         --tests '*Probe*Test' --tests '*VirtualDisplayManagerTest' --tests '*WatchdogStateTest' `
-        --tests '*StaleFrameDetectorTest'
+        --tests '*StaleFrameDetectorTest' --tests '*ResolutionPresetsTest'
     if ($LASTEXITCODE) { throw 'Host build or targeted tests failed' }
     Get-FileHash -Algorithm SHA256 -LiteralPath 'app/build/outputs/apk/debug/app-debug.apk'
 } finally {
