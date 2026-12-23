@@ -135,6 +135,20 @@ class FakeWatcher:
         return self.code
 
 
+class InstallDigestTests(unittest.TestCase):
+    def test_reproducible_rebuild_does_not_authorize_device_use(self):
+        path = f"/data/app/~~offline/{batch.APP}-test/base.apk"
+        expected = "62443281f6e03bb3bc5221f27b1e2a3f7e3f8c12605c9708a60778bd5367c485"
+        rebuilt = "9de4c89b389b03be4bea20c99cc858c15858494e515f53615c8b7c6b38ddbb13"
+        for digest, error in ((rebuilt, "expected v24"), (expected, "PI mismatch")):
+            with self.subTest(digest=digest):
+                replies = {"id -u": "2000", "pm path " + batch.APP: "package:" + path,
+                           "sha256sum " + path: digest,
+                           "sha256sum " + batch.BASE + "/pi/interface.json": "0" * 64}
+                with self.assertRaisesRegex(Alarm, error):
+                    batch.check_install(replies.__getitem__, B, 1)
+
+
 class BatchTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()

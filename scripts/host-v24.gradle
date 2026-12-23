@@ -1,0 +1,7 @@
+beforeProject { p ->
+    if (p.path == ':app') {
+        p.pluginManager.withPlugin('maafw.android.application') {
+            p.android.defaultConfig.versionCode = 24
+        }
+    }
+}

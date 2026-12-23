@@ -70,39 +70,67 @@ if ($LASTEXITCODE -or $tree -ne 'dd2b452d4ed00df516c45c9e0ba7af6fd5c54b69') {
 
 先在仓库根目录运行 `python -B -m unittest discover -s probes/clients/experiments -p test_lobby_probe.py`。v24 按原始字节打包，根目录 `.gitattributes` 将客户端 `lobby.json` 固定为 CRLF，其余 PI JSON 固定为 LF。已有工作区可能保留旧换行，摘要不符时请用干净的 Git 检出复核。更新资源版本时同步复核测试中的三份摘要和控制端绑定的 APK。
 
-需已缓存上游 Gradle Wrapper、构建依赖、Android SDK、NDK 28.0.13004108，以及 MaaFramework v6.0.0 的 Android aarch64 和 x86_64 压缩包。将两份压缩包放入新副本根目录的 `.maa-cache/`。以下命令在同一个 PowerShell 会话执行，仅使用[客户端配方](profile-mumu.yaml)。版本覆盖脚本留在隔离目录，避免修改上游构建文件。
+需已缓存上游 Gradle Wrapper、构建依赖、Android SDK、NDK 28.0.13004108，以及 MaaFramework v6.0.0 的 Android aarch64 和 x86_64 压缩包。将两份压缩包放入新副本根目录的 `.maa-cache/`。在环喵根目录继续使用上文的 `$source`。使用本机已有的调试签名，勿提交或分发密钥。
 
 ```powershell
 python -B "$source/scripts/setup_maa_framework.py" --skip-download --tag v6.0.0
 if ($LASTEXITCODE -or (Get-Content "$source/.maafwversion" -Raw).Trim() -ne 'v6.0.0') {
     throw 'Check MaaFramework cache'
 }
-@'
-beforeProject { p ->
-    if (p.path == ':app') {
-        p.pluginManager.withPlugin('maafw.android.application') {
-            p.android.defaultConfig.versionCode = 24
-        }
-    }
-}
-'@ | Set-Content "$source/../probe.gradle" -Encoding ASCII
+$env:ANDROID_HOME = Join-Path $env:USERPROFILE 'AppData\Local\Android\Sdk'
+& ./scripts/Build-HostProbe.ps1 -Source $source
+```
+
+[构建脚本](../../scripts/Build-HostProbe.ps1)检查补丁树，选择[客户端配方](profile-mumu.yaml)和[版本脚本](../../scripts/host-v24.gradle)，执行定向测试并输出 SHA-256。默认关闭 Gradle 构建缓存和配置缓存，传入 `-Pkotlin.incremental=false`，再用 `:app:packageDebug --rerun` 强制重新打包。只关闭 Gradle 构建缓存仍可使用本地增量编译结果。
+
+### 两份干净副本对照
+
+保留第一份副本及变量 `$source`。另选空目录，重复克隆、补丁重放和框架准备，将第二份宿主绝对路径记为 `$second`。在同一工具链、签名和资源下执行以下命令。要验证缓存命中，先用 `-UseBuildCache` 在额外副本预热，并确认第二份日志包含 `:app:compileDebugKotlin FROM-CACHE`。
+
+```powershell
+& ./scripts/Build-HostProbe.ps1 -Source $second -UseBuildCache
+$apk = 'app/build/outputs/apk/debug/app-debug.apk'
+python -B scripts/check_host_apk.py "$source/$apk" "$second/$apk"
+if ($LASTEXITCODE) { throw 'APK comparison failed' }
+python -B -m unittest discover -s tests -p test_host_apk.py
+if ($LASTEXITCODE) { throw 'APK regression failed' }
+```
+
+[对比工具](../../scripts/check_host_apk.py)面向本地构建产物。退出码 0 要求两份整包摘要相同且内嵌 PI 与工作区逐字节一致。退出码 1 表示整包不同，即使只是 ZIP 顺序或元数据变化也会失败。退出码 2 表示输入或 PI 校验异常。另用 Android Build Tools 的 `apksigner verify --print-certs` 和 `aapt dump badging` 核实每份包的证书、包名和版本。两包相等无法证明来源可信。
+
+### 宿主全量测试
+
+在单独的 PowerShell 会话执行，按实际目录调整第一行。三次测试共用 `app/build/test-results/testDebugUnitTest`，请确保下方两个报告备份目录尚不存在。
+
+```powershell
+$source = (Resolve-Path .build/0B23/host).Path
+$init = (Resolve-Path scripts/host-v24.gradle).Path
 $env:ANDROID_HOME = Join-Path $env:USERPROFILE 'AppData\Local\Android\Sdk'
 $env:BUILD_NDK_VERSION = '28.0.13004108'
 $env:PI_PROFILE = (Resolve-Path probes/clients/profile-mumu.yaml).Path
 Push-Location $source
 try {
-    $common = @('--offline','--max-workers=4','--console=plain')
-    .\gradlew.bat @common -I ../probe.gradle :app:assembleDebug :app:testDebugUnitTest --rerun --tests "*Probe*Test" --tests "*VirtualDisplayManagerTest" --tests "*WatchdogStateTest" --tests "*StaleFrameDetectorTest"
-    if ($LASTEXITCODE) { throw 'Targeted checks failed' }
-    .\gradlew.bat @common -I ../probe.gradle :app:testDebugUnitTest --rerun
+    Copy-Item app/build/test-results/testDebugUnitTest ../target-tests -Recurse -ErrorAction Stop
+    $common = @('--offline','--max-workers=4','--console=plain','-Pkotlin.incremental=false','--no-configuration-cache')
+    .\gradlew.bat @common -I $init :app:testDebugUnitTest --rerun
     $mumuExit = $LASTEXITCODE
+    Copy-Item app/build/test-results/testDebugUnitTest ../mumu-tests -Recurse -ErrorAction Stop
     $env:PI_PROFILE = $null
     .\gradlew.bat @common :app:testDebugUnitTest --rerun
     Write-Output "MuMu exit $mumuExit, default exit $LASTEXITCODE"
 } finally { Pop-Location }
 ```
 
-运行默认配方前如需保留 MuMu 报告，先复制 `app/build/test-results/testDebugUnitTest`。默认对照使用同一份宿主源码，清空进程内 `PI_PROFILE` 并去掉初始化脚本。调试签名和 APK 摘要可能因构建环境变化，勿直接沿用历史设备绑定或放宽控制端的摘要检查。
+### 两个 DEX 的复现与定位
+
+本机使用 JDK 17、Gradle 9.4.1、Kotlin 2.3.21 和相同调试签名。非增量构建在禁用和命中 Gradle 构建缓存时均得到 `9de4c89b389b03be4bea20c99cc858c15858494e515f53615c8b7c6b38ddbb13`。这是本机离线对照值。[控制端](experiments/lobby_batch.py)仍只接受历史 v24 整包摘要，随后还要核对设备内的 PI。新摘要在模拟安装检查中被拒绝。
+
+以下只用于解释历史产物，请在独立的临时宿主副本中执行。沿用 MuMu 配方、NDK 和版本脚本，保留所有中间 APK 到宿主目录外。每次构建都检查退出码。
+
+1. 先执行 `.\gradlew.bat --offline --no-build-cache --max-workers=4 -I $init :app:assembleDebug --info`。此实验保留默认 Kotlin 增量选项，首次编译全部源码。
+2. 按字节备份 `app/src/main/java/com/aliothmoon/maafw/ui/` 下的 `home/HomeScreen.kt` 和 `settings/SettingsScreen.kt`。各追加一行注释，再运行相同命令。在 `finally` 中恢复两份原件，确认 `git diff --exit-code` 通过。保持构建目录，再次执行同一命令。日志应显示两个页面的源文件变化。
+3. 比较首次与恢复后的编译结果。用 `javap -p -c` 检查 `app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes/` 中对应的类。两页首个参数都是 `SessionUiState`。全量编译生成 `Composer.changedInstance`，只重编译页面时生成 `Composer.changed` 并读取 `SessionUiState.$stable`。这两条路径对参数稳定性的处理不同。差异在 DEX 转换前已经存在，最终涉及 `classes12.dex` 的 SettingsScreenKt 和 `classes19.dex` 的 HomeScreenKt 及各自的 ComposableSingletons。
+4. 恢复源码后的包与历史 v24 的 1183 个条目内容相同，ZIP 顺序不同。保持编译产物，执行 `.\gradlew.bat --offline --no-build-cache --max-workers=4 -I $init :app:packageDebug --rerun --info`。确认 Kotlin 编译为 `UP-TO-DATE`。本机重新打包后与历史 v24 逐字节一致。此对照说明一种可复现的成因，无法追溯历史缓存最初的生成步骤。
 
 ## 2026-12-23 离线结果
 
