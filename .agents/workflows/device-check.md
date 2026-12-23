@@ -16,30 +16,36 @@ description: 在获得本轮授权后，验证 MuMu 或 Android 真机的后台�
 
 在独立的 `.build/<运行编号>/` 保存本次证据。记录系统、分辨率、客户端和宿主版本、签名、资源版本、后端、权限、已有进程、屏幕与焦点。需要修改设置或安装包时，先保存原值、原包和恢复方法。
 
-下列只读查询用于**已授权且已连接**的设备。先从设备列表核对目标，再输入本轮序列号。不要公开原始输出。
+下列查询仅用于**已授权且已连接**的设备。先将本轮已核实的序列号赋给 `$serial`。没有明确目标时停止，不自动选择列表第一台。不要公开原始输出。
 
 ```powershell
-adb devices -l
-if ($LASTEXITCODE) { throw 'Cannot list devices' }
-$serial = Read-Host '输入已确认的目标设备序列号'
 if ([string]::IsNullOrWhiteSpace($serial)) { throw 'Missing device serial' }
+$devices = adb devices -l
+if ($LASTEXITCODE) { throw 'Cannot list devices' }
+$target = @($devices | Where-Object { ($_ -split '\s+')[0] -ceq $serial })
+if ($target.Count -ne 1 -or ($target[0] -split '\s+')[1] -cne 'device') {
+    throw 'Expected one matching online device'
+}
 foreach ($query in @('id -u', 'dumpsys display', 'dumpsys input')) {
     adb -s $serial shell $query
     if ($LASTEXITCODE) { throw "ADB query failed on $query" }
 }
 ```
 
-[建屏脚本](../../probes/clients/experiments/Prepare-MuMuScreen.ps1)和[路由脚本](../../probes/clients/experiments/mumu_route.py)固定指向特定 MuMu 实例，不读取上面的 `$serial`。前者默认预检也会访问设备，`-Prepare` 会临时提升 ADB 权限并可能重启 Shizuku。仅在独占、明确授权且版本匹配的实验环境使用，不能套用到真机。避免高频查询 `dumpsys activity activities`，见[历史实测](../../docs/phase-0b.md)。
+**MuMu 专用脚本另查目标。** 本地 `probes/clients/experiments/` 中的 `Prepare-MuMuScreen.ps1` 和 `mumu_route.py` 各自固定设备地址，不读取上面的 `$serial`。运行前对照源码核实地址、ADB 路径和实例。目标不符时停止。避免高频查询 `dumpsys activity activities`，详见本地 `docs/phase-0b.md`。
+
+- 建屏脚本默认预检也会访问设备。逐项对照 `-ProbeVersion`、`-Apk`、安装包版本和摘要。默认值可能指向历史版本。`-Prepare` 会临时提升 ADB 权限并可能重启 Shizuku，仅限独占且明确授权的实验实例，不能套用到真机。
+- 需要切换设置或输入测试应用时，先在空闲实例建屏前准备独立任务。建屏后只复用已核实的任务和屏号。任务不存在时停止该项测试。即使指定 `--display 0`，新任务也可能覆盖游戏。
 
 ## 3. 一次执行一个任务
 
 1. 从实际显示列表找出本轮虚拟屏，核对会话、屏号、目标应用、窗口和最新页面。每次输入前重新确认。后台屏获得全局焦点、屏号变化或其他窗口覆盖目标时立即停止输入，禁止向主屏重发。
-2. 分别记录全局焦点、其他应用的实际落屏和游戏页面变化。切换应用前后各复核一次。焦点正常时，其他应用仍可能覆盖游戏。
-3. 输入测试用焦点日志或回显逐次核对。客户端启动用目标窗口和可交互画面核对。执行器成功、等待结束或截图摘要变化均不足以证明业务完成。
+2. 从 `dumpsys input` 的当前窗口段核对全局焦点和每屏窗口，不从历史焦点请求推断当前位置。快照截断、重复或冲突时停止输入。结合画面核实遮挡和游戏页面变化。切换应用前后各复核一次。焦点正常时，其他应用仍可能覆盖游戏。
+3. 手动预览触控与自动任务触控分别验证。输入测试用焦点日志或回显逐次核对。客户端启动用目标窗口和可交互画面核对。执行器成功、等待结束或截图摘要变化均不足以证明业务完成。
 4. 遇到黑屏、冻结或未知弹窗，暂停并限时复核。权限失效、目标丢失、用户叫停或超时后进入收尾。先确认任务是否仍运行，不自动重开。
 
 ## 4. 无论成败都要收尾
 
 停止新输入，取消排队动作，结束手势。按已核实的退出路径结束本轮会话，复核计时是否停止，释放本轮虚拟屏和采集资源，解除本轮计时器。恢复临时设置、安装包及服务状态，保留用户原有进程和授权。
 
-复查残留输入、虚拟屏、主屏焦点、ADB 与 Shizuku 身份。断连或无法确认恢复时，列出已知状态和待复核项，先处理残留再开新轮。按[验收矩阵](../../docs/development-plan.md#12-测试矩阵与验收)逐项记录通过数、总数与证据，再做[交接](handoff.md)。
+复查残留输入、虚拟屏、主屏焦点、ADB 与 Shizuku 身份。断连或无法确认恢复时，列出已知状态和待复核项，先处理残留再开新轮。对照本地 `docs/development-plan.md` 第 12 节，按客户端、设备、版本和场景记录通过数、总数与证据，再做[交接](handoff.md)。
