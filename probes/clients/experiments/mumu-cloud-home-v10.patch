@@ -1,0 +1,119 @@
+diff --git a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+index 4061e63..049c175 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
++++ b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+@@ -7,9 +7,14 @@ import android.os.SystemClock;
+ import com.aliothmoon.maafw.remote.internal.ActivityUtils;
+ import com.aliothmoon.maafw.remote.internal.GameFpsMonitor;
+ import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
++import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
+ import com.aliothmoon.maafw.third.FakeContext;
+ import com.aliothmoon.maafw.third.Ln;
+ 
++import java.io.BufferedReader;
++import java.io.IOException;
++import java.io.InputStreamReader;
++import java.io.OutputStream;
+ import java.nio.charset.StandardCharsets;
+ import java.util.Locale;
+ import java.util.concurrent.ConcurrentHashMap;
+@@ -45,6 +50,88 @@ public final class DriverClass {
+             return ActivityUtils.startApp(packageName, displayId, forceStop);
+         }
+         String target = ActivityUtils.packageNameOf(packageName);
++        boolean ret;
++        if ("com.pwrd.cloud.yh.laohu".equals(packageName)) {
++            try {
++                ret = startCloudHome(packageName, displayId, forceStop);
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++                Ln.e("CloudResize: interrupted", e);
++                return false;
++            } catch (IOException e) {
++                Ln.e("CloudResize: guard failed", e);
++                return false;
++            }
++        } else {
++            ret = startAndPin(packageName, target, displayId, forceStop);
++        }
++        if (ret) {
++            awaitFirstFrame();
++            GameFpsMonitor.start(target);
++        }
++        return ret;
++    }
++
++    // 仅供独占的 MuMu 单应用测试实例。子进程持有恢复逻辑，父进程死亡时管道 EOF。
++    private static final String RESIZE_GUARD = """
++            set -e
++            key=force_resizable_activities
++            [ "$(id -u)" = 2000 ] || exit 10
++            dumpsys display | grep -F 'DisplayDeviceInfo{"mumuscreen' >/dev/null || exit 11
++            [ "$(settings get global enable_freeform_support)" = 0 ] || exit 12
++            [ "$(settings get global force_desktop_mode_on_external_displays)" = 0 ] || exit 13
++            [ "$(settings get global "$key")" = 0 ] || exit 14
++            restore() {
++                trap - EXIT
++                for attempt in 1 2 3; do
++                    value=$(settings get global "$key") || continue
++                    [ "$value" = 0 ] && return 0
++                    [ "$value" = 1 ] || break
++                    settings put global "$key" 0 || continue
++                    [ "$(settings get global "$key")" = 0 ] && return 0
++                done
++                exit 15
++            }
++            trap restore EXIT
++            trap 'exit 16' HUP INT TERM
++            trap '' PIPE
++            settings put global "$key" 1
++            [ "$(settings get global "$key")" = 1 ] || exit 17
++            sleep 1
++            echo READY
++            read -r -t 13 result || exit 18
++            [ "$result" = done ] || exit 19
++            """;
++
++    private static synchronized boolean startCloudHome(String spec, int displayId, boolean forceStop)
++            throws IOException, InterruptedException {
++        if (displayId <= 0 || displayId != VirtualDisplayManager.INSTANCE.getDisplayId()) return false;
++        if (ActivityUtils.INSTANCE.isAppOnDisplay(spec, displayId)) {
++            return startAndPin(spec, spec, displayId, forceStop);
++        }
++        Process guard = new ProcessBuilder("/system/bin/sh", "-c", RESIZE_GUARD).start();
++        boolean started;
++        try (BufferedReader reply = new BufferedReader(new InputStreamReader(
++                guard.getInputStream(), StandardCharsets.UTF_8))) {
++            try (OutputStream pipe = guard.getOutputStream()) {
++                if (!"READY".equals(reply.readLine())) {
++                    Ln.e("CloudResize: guard refused");
++                    return false;
++                }
++                Ln.i("CloudResize: enabled for display=" + displayId);
++                started = displayId == VirtualDisplayManager.INSTANCE.getDisplayId()
++                        && startAndPin(spec, spec, displayId, forceStop);
++                pipe.write("done\n".getBytes(StandardCharsets.UTF_8));
++            }
++        } finally {
++            int status = guard.waitFor();
++            if (status != 0) throw new IOException("CloudResize: guard status=" + status);
++            Ln.i("CloudResize: restored");
++        }
++        return started;
++    }
++
++    private static boolean startAndPin(String packageName, String target, int displayId, boolean forceStop) {
+         boolean ret = ActivityUtils.startApp(packageName, displayId, forceStop, true);
+         if (ret) {
+             // 部分 ROM（如 One UI）会把游戏从虚拟屏挪回主屏，启动后校验并尝试拉回；
+@@ -58,10 +145,6 @@ public final class DriverClass {
+                 ActivityUtils.excludeFromRecents(target, displayId);
+             }
+         }
+-        if (ret) {
+-            awaitFirstFrame();
+-            GameFpsMonitor.start(target);
+-        }
+         return ret;
+     }
+ 

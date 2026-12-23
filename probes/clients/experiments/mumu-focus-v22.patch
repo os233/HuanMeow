@@ -1,0 +1,85 @@
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt
+index 5832628..0c09cd6 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt
+@@ -13,14 +13,28 @@ internal data class ProbeSession(
+             x in 0 until width && y in 0 until height
+ 
+     fun focused(dump: String, page: String): Boolean {
+-        val global = dump.substringAfter("FocusedDisplayId: ", "").trimStart().takeWhile(Char::isDigit)
+-            .toIntOrNull() ?: return false
+-        if (global == owner.display || !dump.contains("FocusRequests:")) return false
+-        val windows = dump.substringAfter("FocusedWindows:", "").substringBefore("FocusRequests:")
+-        val row = windows.lineSequence().map { it.trim() }
+-            .singleOrNull { it.startsWith("displayId=" + owner.display + ",") } ?: return false
+-        return row.substringAfter("name='", "").substringAfter(' ', "").substringBefore("'") ==
+-            owner.pkg + "/" + page
++        // A dump may contain old window names after FocusRequests. Never use them for input.
++        val marks = headers.findAll(dump).take(5).toList()
++        if (marks.size != 4 || marks.drop(1).map { it.value.trim() } != sections) return false
++        val (top, apps, windows, end) = marks
++        val global = display.matchEntire(top.value.trim())?.groupValues?.get(1)?.toIntOrNull()
++            ?: return false
++        if (global == owner.display || dump.substring(top.range.last + 1, apps.range.first).isNotBlank())
++            return false
++        val current = mutableMapOf<Int, String>()
++        for (line in dump.substring(windows.range.last + 1, end.range.first).lineSequence()) {
++            if (line.isBlank()) continue
++            val (id, name) = window.matchEntire(line.trim())?.destructured ?: return false
++            if (current.put(id.toIntOrNull() ?: return false, name) != null) return false
++        }
++        return global in current && current[owner.display] == owner.pkg + "/" + page
++    }
++
++    private companion object {
++        val sections = listOf("FocusedApplications:", "FocusedWindows:", "FocusRequests:")
++        val headers = Regex("""(?m)^[ \t]*(FocusedDisplayId|FocusedApplications|FocusedWindows|FocusRequests):[^\r\n]*""")
++        val display = Regex("FocusedDisplayId: (0|[1-9][0-9]{0,9})")
++        val window = Regex("displayId=(0|[1-9][0-9]{0,9}), name='[0-9a-fA-F]+ ([^']+)'")
+     }
+ }
+ 
+diff --git a/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt b/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt
+index 3b9acf8..9bd354a 100644
+--- a/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt
++++ b/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt
+@@ -7,7 +7,9 @@ class ProbeInputTest {
+     private val s = ProbeSession(ProbeTarget.Owner(ProbeTarget.CLOUD, 27, 168), 120, 1, 1920, 1080)
+     private val page = "com.pwrd.cloudgame.client_core.ui.HomeActivity"
+     private val dump = """FocusedDisplayId: 0
++        FocusedApplications:
+         FocusedWindows:
++        displayId=0, name='abc launcher/.Home'
+         displayId=27, name='d0ff873 com.pwrd.cloud.yh.laohu/$page'
+         FocusRequests:"""
+ 
+@@ -19,6 +21,29 @@ class ProbeInputTest {
+         assertFalse(s.focused(dump.replace("FocusRequests:", "displayId=27, name='a overlay'\nFocusRequests:"), page))
+     }
+ 
++    @Test fun invalidFocusEvidenceCannotAuthorizeTouch() {
++        for (invalid in listOf(
++            "FocusedDisplayId: 27\n$dump", "$dump\nFocusedDisplayId: 27",
++            dump.replace("Id: 0", "Id: 0oops"), dump.replace("Id: 0", "Id: -1"),
++            dump.replace("Id: 0", "Id: 31"), dump.replace("$page'", page),
++            dump.replace("FocusedApplications:", "FocusRequests:").substringBeforeLast("FocusRequests:"),
++            dump.replace("FocusedWindows:", "FocusedWindows:\nFocusedWindows:"),
++            dump.replace("FocusedWindows:", "FocusedWindows:\ndisplayId=27, name='overlay'"),
++            dump.replace("FocusedWindows:", "FocusedWindows:\ndisplayId=27, broken"),
++            dump.replace("FocusedWindows:", "FocusedWindows:\ndisplayId=0, name='def launcher/.Other'")
++        )) assertFalse(invalid, s.focused(invalid, page))
++    }
++
++    @Test fun ignoreRequestHistoryAndAcceptWindowsInEitherOrder() {
++        val player = "com.pwrd.cloudgame.client_core.CloudGameActivity"
++        val state = dump.replace(page, player).replace("Id: 0", "Id: 29")
++            .replace("displayId=0, name='abc launcher/.Home'", "")
++            .replace("FocusRequests:", "displayId=29, name='abc settings/.Main'\nFocusRequests:\n" +
++                "displayId=27, name='def overlay'")
++        assertTrue(s.focused(state.replace("\n", "\r\n"), player))
++        assertFalse(s.focused(state, page))
++    }
++
+     @Test fun staleOrInvalidSamples() {
+         assertTrue(s.accepts(s, 27, 1919, 1079))
+         for (old in listOf(null, s.copy(pid=121), s.copy(generation=2), s.copy(width=720),

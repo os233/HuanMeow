@@ -1,0 +1,58 @@
+diff --git a/app/src/main/native/launcher.c b/app/src/main/native/launcher.c
+--- a/app/src/main/native/launcher.c
++++ b/app/src/main/native/launcher.c
+@@ -239,6 +239,17 @@
+         return 1;
+     }
+ 
++#if defined(__x86_64__) && !defined(NDEBUG)
++    /* MuMu Phase 0B debug probe only. No escalation when started as shell. */
++    if (getuid() == 0 && args.debug_name && args.package_name &&
++        strcmp(args.package_name, "com.aliothmoon.maafw.huanmeowclients") == 0 &&
++        strcmp(args.process_name, "com.aliothmoon.maafw.huanmeowclients:shizuku_service") == 0) {
++        LOGFI("MuMu trusted display probe: retaining uid 0");
++        exec_app_process(&args);
++        return 1;
++    }
++#endif
++
+     pid_t child = fork();
+     if (child < 0) {
+         LOGFE("fork failed: %s", strerror(errno));
+diff --git a/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt b/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt
+--- a/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt
+@@ -8,6 +8,7 @@
+ import android.os.Bundle
+ import android.os.IBinder
+ import android.os.Process
++import com.aliothmoon.maafw.BuildConfig
+ import timber.log.Timber
+ 
+ class RootServiceBootstrapProvider : ContentProvider() {
+@@ -19,8 +20,11 @@
+             return super.call(method, arg, extras)
+         }
+         val callingUid = Binder.getCallingUid()
+-        // launcher 两种后端都降到 shell，回投方只会是 2000
+-        if (callingUid != Process.SHELL_UID) {
++        // Only the MuMu debug probe can attach a root service. Keep token verification below.
++        val rootProbe = callingUid == 0 && BuildConfig.DEBUG &&
++            BuildConfig.APPLICATION_ID == "com.aliothmoon.maafw.huanmeowclients" &&
++            android.os.Build.SUPPORTED_ABIS.first() == "x86_64"
++        if (callingUid != Process.SHELL_UID && !rootProbe) {
+             Timber.w("Rejecting root bootstrap caller uid=%s", callingUid)
+             return null
+         }
+diff --git a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+--- a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
++++ b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+@@ -76,7 +76,7 @@
+     private static final String RESIZE_GUARD = """
+             set -e
+             key=force_resizable_activities
+-            [ "$(id -u)" = 2000 ] || exit 10
++            case "$(id -u)" in 2000|0) ;; *) exit 10 ;; esac
+             dumpsys display | grep -F 'DisplayDeviceInfo{"mumuscreen' >/dev/null || exit 11
+             [ "$(settings get global enable_freeform_support)" = 0 ] || exit 12
+             [ "$(settings get global force_desktop_mode_on_external_displays)" = 0 ] || exit 13

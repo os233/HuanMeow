@@ -1,0 +1,410 @@
+diff --git a/app/src/main/native/launcher.c b/app/src/main/native/launcher.c
+--- a/app/src/main/native/launcher.c
++++ b/app/src/main/native/launcher.c
+@@ -239,17 +239,6 @@
+         return 1;
+     }
+ 
+-#if defined(__x86_64__) && !defined(NDEBUG)
+-    /* MuMu Phase 0B debug probe only. No escalation when started as shell. */
+-    if (getuid() == 0 && args.debug_name && args.package_name &&
+-        strcmp(args.package_name, "com.aliothmoon.maafw.huanmeowclients") == 0 &&
+-        strcmp(args.process_name, "com.aliothmoon.maafw.huanmeowclients:shizuku_service") == 0) {
+-        LOGFI("MuMu trusted display probe: retaining uid 0");
+-        exec_app_process(&args);
+-        return 1;
+-    }
+-#endif
+-
+     pid_t child = fork();
+     if (child < 0) {
+         LOGFE("fork failed: %s", strerror(errno));
+diff --git a/app/src/debug/AndroidManifest.xml b/app/src/debug/AndroidManifest.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/debug/AndroidManifest.xml
+@@ -0,0 +1,10 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <application>
++        <provider
++            android:name=".root.ScreenLeaseProvider"
++            android:authorities="${applicationId}.screen.lease"
++            android:process=":display_lease"
++            android:permission="android.permission.WRITE_SECURE_SETTINGS"
++            android:exported="true" />
++    </application>
++</manifest>
+diff --git a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+--- a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
++++ b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+@@ -76,7 +76,7 @@
+     private static final String RESIZE_GUARD = """
+             set -e
+             key=force_resizable_activities
+-            case "$(id -u)" in 2000|0) ;; *) exit 10 ;; esac
++            [ "$(id -u)" = 2000 ] || exit 10
+             dumpsys display | grep -F 'DisplayDeviceInfo{"mumuscreen' >/dev/null || exit 11
+             [ "$(settings get global enable_freeform_support)" = 0 ] || exit 12
+             [ "$(settings get global force_desktop_mode_on_external_displays)" = 0 ] || exit 13
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt
+@@ -1,7 +1,7 @@
+ package com.aliothmoon.maafw.remote.internal
+ 
+ import android.hardware.display.DisplayManager
+-import android.hardware.display.VirtualDisplay
++import com.aliothmoon.maafw.root.TrustedScreen
+ import android.os.Build
+ import android.view.Surface
+ import com.aliothmoon.maafw.bridge.NativeBridgeLib
+@@ -51,7 +51,8 @@
+     private val config = AtomicReference(DisplayConfig())
+     private val displayId = AtomicInteger(DISPLAY_NONE)
+     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
+-    private val virtualDisplay = AtomicReference<VirtualDisplay?>()
++    private class Screen(val display: android.view.Display, val release: () -> Unit)
++    private val virtualDisplay = AtomicReference<Screen?>()
+ 
+     fun start(): Int = synchronized(DisplayLifecycle.lock) {
+         if (!state.compareAndSet(STATE_IDLE, STATE_CAPTURING)) {
+@@ -109,7 +110,7 @@
+     }
+ 
+     private fun releaseResources() {
+-        virtualDisplay.getAndSet(null)?.release()
++        virtualDisplay.getAndSet(null)?.release?.invoke()
+         NativeBridgeLib.releaseNativeCapturer()
+         displayId.set(DISPLAY_NONE)
+         flagTier.set(FLAG_TIER_NONE)
+@@ -125,9 +126,13 @@
+ 
+         val base = baseFlags()
+         val tiers = flagTiers(Build.VERSION.SDK_INT).map { tier -> tier.fold(base, Int::or) }
+-        val (tier, vd) = createWithFallback(tiers) { flags ->
+-            ServiceManager.getDisplayManager()
++        val (tier, vd) = if (TrustedScreen.enabled()) {
++            val display = TrustedScreen.acquire(surface, cfg.width, cfg.height, cfg.dpi, tiers.first())
++            0 to Screen(display, TrustedScreen::release)
++        } else createWithFallback(tiers) { flags ->
++            val normal = ServiceManager.getDisplayManager()
+                 .createNewVirtualDisplay(VD_NAME, cfg.width, cfg.height, cfg.dpi, surface, flags)
++            Screen(normal.display, normal::release)
+         }
+         val flags = tiers[tier]
+         flagTier.set(tier)
+diff --git a/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapClient.java b/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapClient.java
+--- a/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapClient.java
++++ b/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapClient.java
+@@ -57,6 +57,11 @@
+                 return null;
+             }
+ 
++            if (TrustedScreen.enabled()) {
++                // The remote service is loaded from the package, not the app_process class path.
++                Class.forName(TrustedScreen.class.getName(), true, serviceBinder.getClass().getClassLoader())
++                        .getMethod("accept", Bundle.class).invoke(null, reply);
++            }
+             IBinder lifecycleBinder = reply.getBinder(RootServiceBootstrapRegistry.KEY_APP_BINDER);
+             if (lifecycleBinder == null || !lifecycleBinder.pingBinder()) {
+                 Ln.e("Root bootstrap app lifecycle binder missing");
+diff --git a/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt b/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt
+--- a/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/root/RootServiceBootstrapProvider.kt
+@@ -8,10 +8,13 @@
+ import android.os.Bundle
+ import android.os.IBinder
+ import android.os.Process
+-import com.aliothmoon.maafw.BuildConfig
+ import timber.log.Timber
+ 
+ class RootServiceBootstrapProvider : ContentProvider() {
++
++    // Keep the owner process at the host's priority so Android can deliver Binder death.
++    // An unstable reference allows the owner to exit without taking down the host.
++    private var screenClient: android.content.ContentProviderClient? = null
+ 
+     override fun onCreate(): Boolean = true
+ 
+@@ -20,11 +23,8 @@
+             return super.call(method, arg, extras)
+         }
+         val callingUid = Binder.getCallingUid()
+-        // Only the MuMu debug probe can attach a root service. Keep token verification below.
+-        val rootProbe = callingUid == 0 && BuildConfig.DEBUG &&
+-            BuildConfig.APPLICATION_ID == "com.aliothmoon.maafw.huanmeowclients" &&
+-            android.os.Build.SUPPORTED_ABIS.first() == "x86_64"
+-        if (callingUid != Process.SHELL_UID && !rootProbe) {
++        // launcher 两种后端都降到 shell，回投方只会是 2000
++        if (callingUid != Process.SHELL_UID) {
+             Timber.w("Rejecting root bootstrap caller uid=%s", callingUid)
+             return null
+         }
+@@ -39,7 +39,26 @@
+             return null
+         }
+ 
++        val lease = if (TrustedScreen.enabled()) {
++            val identity = Binder.clearCallingIdentity()
++            try {
++                val ctx = requireNotNull(context)
++                val uri = Uri.parse("content://${ctx.packageName}.screen.lease")
++                synchronized(this) {
++                    val next = checkNotNull(ctx.contentResolver.acquireUnstableContentProviderClient(uri))
++                    screenClient?.close()
++                    screenClient = next
++                    next.call("claim", null, Bundle().apply {
++                        putBinder("service", binder)
++                        putBinder("host", appBinder)
++                    })
++                }
++            } finally {
++                Binder.restoreCallingIdentity(identity)
++            }
++        } else null
+         return Bundle().apply {
++            if (lease != null) putAll(lease)
+             putBinder(RootServiceBootstrapRegistry.KEY_APP_BINDER, appBinder)
+             putInt(RootServiceBootstrapRegistry.KEY_APP_PID, Process.myPid())
+         }
+diff --git a/app/src/main/java/com/aliothmoon/maafw/root/ScreenLeaseProvider.kt b/app/src/main/java/com/aliothmoon/maafw/root/ScreenLeaseProvider.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/aliothmoon/maafw/root/ScreenLeaseProvider.kt
+@@ -0,0 +1,75 @@
++package com.aliothmoon.maafw.root
++
++import android.content.ContentProvider
++import android.content.ContentValues
++import android.database.Cursor
++import android.net.Uri
++import android.os.*
++
++/** Separate unprivileged process. Its death revokes the display even if creation was interrupted. */
++class ScreenLeaseProvider : ContentProvider() {
++    private var issued = false
++    private var claimed = false
++    private var screen = -1
++    private var service: IBinder? = null
++    private var host: IBinder? = null
++    private val expiry = Handler(Looper.getMainLooper())
++    private val expire = Runnable { synchronized(this) { if (!claimed) closeLease() } }
++
++    private fun closeLease() {
++        check(android.app.Application.getProcessName().endsWith(":display_lease"))
++        Process.killProcess(Process.myPid())
++    }
++
++    private val owner = object : Binder() {
++        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
++            if (code != TrustedScreen.READY) return super.onTransact(code, data, reply, flags)
++            check(getCallingUid() == 0)
++            synchronized(this@ScreenLeaseProvider) {
++                val id = data.readInt()
++                check(issued && !claimed && screen == -1 && id > 0)
++                screen = id
++            }
++            reply!!.writeNoException()
++            return true
++        }
++    }
++
++    override fun onCreate() = true
++
++    @Synchronized
++    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
++        if (!TrustedScreen.enabled()) return null
++        return when (method) {
++            TrustedScreen.METHOD -> {
++                if (Binder.getCallingUid() != 0 || issued) return null
++                issued = true
++                expiry.postDelayed(expire, 90000)
++                Bundle().apply { putBinder(TrustedScreen.METHOD, owner) }
++            }
++            "claim" -> {
++                if (Binder.getCallingUid() != Process.myUid() || claimed || screen <= 0) return null
++                val remote = extras?.getBinder("service") ?: return null
++                val app = extras.getBinder("host") ?: return null
++                app.linkToDeath({ closeLease() }, 0)
++                host = app
++                remote.linkToDeath({ closeLease() }, 0)
++                service = remote
++                claimed = true
++                expiry.removeCallbacks(expire)
++                Bundle().apply {
++                    putBinder(TrustedScreen.METHOD, owner)
++                    putInt("screen", screen)
++                }
++            }
++            else -> null
++        }
++    }
++
++    override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
++                       selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
++    override fun getType(uri: Uri): String? = null
++    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
++    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
++    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
++}
+diff --git a/app/src/main/java/com/aliothmoon/maafw/root/TrustedScreen.java b/app/src/main/java/com/aliothmoon/maafw/root/TrustedScreen.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/aliothmoon/maafw/root/TrustedScreen.java
+@@ -0,0 +1,156 @@
++package com.aliothmoon.maafw.root;
++
++import android.hardware.display.DisplayManager;
++import android.os.Binder;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Parcel;
++import android.os.Process;
++import android.view.Display;
++import android.view.Surface;
++
++import com.aliothmoon.maafw.BuildConfig;
++import com.aliothmoon.maafw.third.FakeContext;
++import com.aliothmoon.maafw.third.Ln;
++import com.aliothmoon.maafw.third.wrappers.ServiceManager;
++
++import java.lang.reflect.Method;
++
++/** One preallocated display per shell service. The root entry point never loads a task or a Surface. */
++public final class TrustedScreen {
++    private static final String PACKAGE = "com.aliothmoon.maafw.huanmeowclients";
++    public static final String METHOD = "takeTrustedScreenToken";
++    static final int READY = 0x534352;
++    private static final int FLAGS = 0x1fd49;
++    private static int pending = -1;
++    private static boolean consumed;
++    private static IBinder token;
++
++    public static boolean enabled() {
++        return BuildConfig.DEBUG && PACKAGE.equals(BuildConfig.APPLICATION_ID)
++                && Build.VERSION.SDK_INT == 35 && "x86_64".equals(Build.SUPPORTED_ABIS[0]);
++    }
++
++    public static synchronized void accept(Bundle reply) {
++        if (enabled() && Process.myUid() == Process.SHELL_UID) {
++            token = reply.getBinder(METHOD);
++            pending = reply.getInt("screen", -1);
++            Ln.i("TrustedScreen handoff id=" + pending + " token=" + (token != null));
++            if (pending > 0) new android.os.Handler(Looper.getMainLooper()).postDelayed(() -> {
++                synchronized (TrustedScreen.class) {
++                    if (pending > 0 && !consumed) {
++                        consumed = true;
++                        pending = -1;
++                        release();
++                    }
++                }
++            }, 90000);
++        }
++    }
++
++    private static Object displayCall(String name, IBinder owner, Object arg) throws Exception {
++        Class<?> api = Class.forName("android.hardware.display.IDisplayManager");
++        IBinder service = (IBinder) Class.forName("android.os.ServiceManager")
++                .getMethod("getService", String.class).invoke(null, "display");
++        Object dm = Class.forName(api.getName() + "$Stub").getMethod("asInterface", IBinder.class)
++                .invoke(null, service);
++        Class<?> cb = Class.forName("android.hardware.display.IVirtualDisplayCallback");
++        Object callback = Class.forName(cb.getName() + "$Stub").getMethod("asInterface", IBinder.class)
++                .invoke(null, owner);
++        if ("createVirtualDisplay".equals(name)) {
++            Method create = api.getMethod(name, arg.getClass(), cb,
++                    Class.forName("android.media.projection.IMediaProjection"), String.class);
++            return create.invoke(dm, arg, callback, null, "com.android.shell");
++        }
++        if ("releaseVirtualDisplay".equals(name)) return api.getMethod(name, cb).invoke(dm, callback);
++        return api.getMethod(name, cb, Surface.class).invoke(dm, callback, arg);
++    }
++
++    public static void release() {
++        try {
++            displayCall("releaseVirtualDisplay", token, null);
++            Ln.i("TrustedScreen released uid=" + Process.myUid());
++        } catch (Exception e) {
++            throw new IllegalStateException("trusted screen release failed", e);
++        }
++    }
++
++    public static synchronized Display acquire(Surface surface, int w, int h, int dpi, int flags) throws Exception {
++        if (!enabled() || Process.myUid() != Process.SHELL_UID || token == null || pending <= 0 || consumed ||
++                w != 1920 || h != 1080 || dpi != 480 || flags != FLAGS)
++            throw new IllegalStateException("missing or incompatible trusted screen id=" + pending +
++                    " token=" + (token != null) + " size=" + w + "x" + h + " dpi=" + dpi + " flags=" + flags);
++        int id = pending;
++        pending = -1;
++        consumed = true;
++        try {
++            var ctor = DisplayManager.class.getDeclaredConstructor(android.content.Context.class);
++            ctor.setAccessible(true);
++            Display d = ctor.newInstance(FakeContext.get()).getDisplay(id);
++            int required = (1 << 7) | (1 << 11) | (1 << 12);
++            if (d == null || !d.isValid() || (d.getFlags() & required) != required)
++                throw new IllegalStateException("display lacks independent focus");
++            displayCall("setVirtualDisplaySurface", token, surface);
++            Ln.i("TrustedScreen acquired id=" + id + " uid=" + Process.myUid());
++            return d;
++        } catch (Exception e) {
++            release();
++            throw e;
++        }
++    }
++
++    private static IBinder takeToken() throws Exception {
++        var am = ServiceManager.getActivityManager();
++        String authority = PACKAGE + ".screen.lease";
++        Binder ref = new Binder();
++        var provider = am.getContentProviderExternal(authority, 0, ref, authority);
++        if (provider == null) throw new IllegalStateException("provider unavailable");
++        try {
++            Bundle result = RootIContentProviderCompat.call(provider, null, null, authority,
++                    METHOD, null, new Bundle());
++            IBinder remote = result == null ? null : result.getBinder(METHOD);
++            if (remote == null || !remote.isBinderAlive()) throw new IllegalStateException("display lease unavailable");
++            return remote;
++        } finally {
++            am.removeContentProviderExternal(authority, ref);
++        }
++    }
++
++    private static void create() throws Exception {
++        IBinder owner = takeToken();
++        Class<?> builder = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
++        Object cfg = builder.getConstructor(String.class, int.class, int.class, int.class)
++                .newInstance("MaaFwVirtualDisplay", 1920, 1080, 480);
++        builder.getMethod("setFlags", int.class).invoke(cfg, FLAGS);
++        int id = (int) displayCall("createVirtualDisplay", owner, builder.getMethod("build").invoke(cfg));
++        if (id <= 0) throw new IllegalStateException("create failed");
++        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
++        boolean delivered = false;
++        try {
++            data.writeInt(id);
++            if (!owner.transact(READY, data, reply, 0)) throw new IllegalStateException("handoff failed");
++            reply.readException();
++            delivered = true;
++            System.out.println("TrustedScreen created id=" + id + " uid=" + Process.myUid());
++        } finally {
++            data.recycle();
++            reply.recycle();
++            if (!delivered) displayCall("releaseVirtualDisplay", owner, null);
++        }
++    }
++
++    public static void main(String[] args) {
++        try {
++            if (args.length != 0 || !enabled() || Process.myUid() != 0)
++                throw new SecurityException("requires root on the MuMu debug probe");
++            Looper.prepareMainLooper();
++            create();
++        } catch (Throwable t) {
++            t.printStackTrace();
++            Runtime.getRuntime().halt(1);
++        }
++        Runtime.getRuntime().halt(0);
++    }
++}

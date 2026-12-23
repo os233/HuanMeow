@@ -1,0 +1,166 @@
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
+index 26259b8..65aa8cc 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
+@@ -13,6 +13,13 @@ import com.aliothmoon.maafw.constant.AndroidVersions
+ import com.aliothmoon.maafw.third.FakeContext
+ import com.aliothmoon.maafw.third.Ln
+ import com.aliothmoon.maafw.third.wrappers.ServiceManager
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.launch
+ 
+ @SuppressLint("BlockedPrivateApi", "PrivateApi", "DiscouragedPrivateApi")
+ object ActivityUtils {
+@@ -27,6 +34,16 @@ object ActivityUtils {
+     private const val APP_PIN_TIMEOUT_MS = 10_000L
+     private const val APP_PIN_POLL_INTERVAL_MS = 500L
+ 
++    private const val CLOUD_YH_PACKAGE = "com.pwrd.cloud.yh.laohu"
++    private const val CLOUD_YH_HOME = "com.pwrd.cloudgame.client_core.ui.HomeActivity"
++    private const val CLOUD_YH_PLAYER = "com.pwrd.cloudgame.client_core.CloudGameActivity"
++    // MuMu 上播放器首次创建期间迁屏会触发 Activity 重建，旧窗口的延迟弹窗可能失效。
++    private const val PLAYER_START_GRACE_MS = 220L
++    private const val PLAYER_RECHECK_MS = 3_500L
++    private val cloudScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private var cloudWatch: Job? = null
++    private const val CLOUD_YH_POLL_MS = 75L
++
+     // 拉回操作后等系统完成 reparent 的时间
+     private const val REPIN_SETTLE_MS = 1_000L
+ 
+@@ -299,6 +316,9 @@ object ActivityUtils {
+         displayId: Int,
+         timeoutMs: Long = APP_PIN_TIMEOUT_MS
+     ): Boolean {
++        if (packageName == CLOUD_YH_PACKAGE && displayId > Display.DEFAULT_DISPLAY) {
++            return ensureCloudHomeOnDisplay(displayId, timeoutMs)
++        }
+         val deadline = SystemClock.uptimeMillis() + timeoutMs
+         while (true) {
+             when (val current = getAppDisplayId(packageName)) {
+@@ -318,6 +338,87 @@ object ActivityUtils {
+         }
+     }
+ 
++    // MuMu 上 LaunchActivity 先在目标屏出现，但 HomeActivity 可能将同一任务带回主屏。
++    // 在 StartApp 返回前核实首页落点，不让后续节点对着空屏执行。
++    private fun ensureCloudHomeOnDisplay(displayId: Int, timeoutMs: Long): Boolean {
++        val deadline = SystemClock.uptimeMillis() + timeoutMs
++        var movedTask: Int? = null
++        while (SystemClock.uptimeMillis() < deadline) {
++            if (VirtualDisplayManager.getDisplayId() != displayId || Thread.currentThread().isInterrupted) {
++                return false
++            }
++            val task = findRecentTask(CLOUD_YH_PACKAGE)
++            val top = task?.topActivity
++            if (task != null && top?.packageName == CLOUD_YH_PACKAGE && top.className == CLOUD_YH_HOME) {
++                val current = getTaskDisplayId(task)
++                if (movedTask != null && task.taskId != movedTask) return false
++                if (current == displayId) {
++                    Ln.i("CloudHome: verified task=${task.taskId} display=$displayId")
++                    watchCloudTask(task.taskId, displayId)
++                    return true
++                }
++                if (current == Display.DEFAULT_DISPLAY) {
++                    if (movedTask != null) return false
++                    movedTask = task.taskId
++                    Ln.w("CloudHome: repin task=$movedTask from $current to $displayId")
++                    if (!repinAppToDisplay(CLOUD_YH_PACKAGE, displayId)) return false
++                    continue
++                }
++            }
++            SystemClock.sleep(CLOUD_YH_POLL_MS)
++        }
++        Ln.w("CloudHome: timed out waiting for home on display $displayId")
++        return false
++    }
++
++    // 预览可在 PI 结束后继续使用。仅跟随本次启动的任务，跳过账号 SDK 等页面。
++    @Synchronized
++    private fun watchCloudTask(taskId: Int, displayId: Int) {
++        cloudWatch?.cancel()
++        cloudWatch = cloudScope.launch {
++            Ln.i("CloudWatch: start task=$taskId display=$displayId")
++            try {
++                var interval = 150L
++                while (isActive && VirtualDisplayManager.getDisplayId() == displayId) {
++                    delay(interval)
++                    val task = findRecentTask(CLOUD_YH_PACKAGE) ?: break
++                    if (task.taskId != taskId || VirtualDisplayManager.getDisplayId() != displayId) break
++                    val top = task.topActivity ?: continue
++                    if (top.packageName != CLOUD_YH_PACKAGE) continue
++                    val page = top.className
++                    if (page != CLOUD_YH_HOME && page != CLOUD_YH_PLAYER) continue
++                    val current = getTaskDisplayId(task)
++                    interval = if (page == CLOUD_YH_PLAYER) 500L else 150L
++                    if (current == displayId) continue
++                    if (current != Display.DEFAULT_DISPLAY || !isActive) break
++                    if (page == CLOUD_YH_PLAYER) {
++                        delay(PLAYER_START_GRACE_MS)
++                        val ready = findRecentTask(CLOUD_YH_PACKAGE) ?: break
++                        if (ready.taskId != taskId || VirtualDisplayManager.getDisplayId() != displayId) break
++                        if (ready.topActivity != top || getTaskDisplayId(ready) != Display.DEFAULT_DISPLAY) continue
++                        if (visibilityReadable && !isTaskVisible(ready)) continue
++                    }
++                    Ln.w("CloudWatch: repin $page task=$taskId from 0 to $displayId")
++                    if (!repinAppToDisplay(CLOUD_YH_PACKAGE, displayId, taskId)) break
++                    // 系统可能在进程崩溃后一段时间内仍保留原任务记录。
++                    if (page == CLOUD_YH_PLAYER) delay(PLAYER_RECHECK_MS)
++                    val after = findRecentTask(CLOUD_YH_PACKAGE)
++                    if (after == null || after.taskId != taskId || getTaskDisplayId(after) != displayId ||
++                        VirtualDisplayManager.getDisplayId() != displayId
++                    ) {
++                        Ln.w("CloudWatch: verification failed task=$taskId")
++                        break
++                    }
++                    if (after.topActivity != top) continue
++                    if (page == CLOUD_YH_PLAYER && visibilityReadable && !isTaskVisible(after)) continue
++                    Ln.i("CloudWatch: verified $page task=$taskId display=$displayId")
++                }
++            } finally {
++                Ln.i("CloudWatch: stop task=$taskId display=$displayId")
++            }
++        }
++    }
++
+     /**
+      * 把 [packageName] 的任务拉回 [displayId]：
+      * 1. moveRootTaskToDisplay / moveStackToDisplay（hidden API，shell 有 MANAGE_ACTIVITY_TASKS）
+@@ -325,14 +426,19 @@ object ActivityUtils {
+      * 3. 重新投放 launch intent（强制 FULLSCREEN），让系统 reparent 现有任务
+      */
+     @JvmStatic
+-    fun repinAppToDisplay(packageName: String, displayId: Int): Boolean {
+-        if (moveAppTaskToDisplay(packageName, displayId)) {
++    fun repinAppToDisplay(packageName: String, displayId: Int): Boolean =
++        repinAppToDisplay(packageName, displayId, null)
++
++    private fun repinAppToDisplay(packageName: String, displayId: Int, pinnedTask: Int?): Boolean {
++        if (moveAppTaskToDisplay(packageName, displayId, pinnedTask)) {
+             SystemClock.sleep(REPIN_SETTLE_MS)
+             if (isAppOnDisplay(packageName, displayId)) {
+                 Ln.i("repinAppToDisplay: $packageName moved back to display $displayId")
+                 return true
+             }
+         }
++        // 串流中禁止用 launch intent 重启，也不允许迁移其他同包任务。
++        if (pinnedTask != null) return false
+         val pm = FakeContext.get().packageManager
+         val intent = pm.getLaunchIntentForPackage(packageName)
+         if (intent != null) {
+@@ -372,8 +478,8 @@ object ActivityUtils {
+         }
+     }
+ 
+-    private fun moveAppTaskToDisplay(packageName: String, displayId: Int): Boolean {
+-        val taskId = findTaskId(packageName) ?: run {
++    private fun moveAppTaskToDisplay(packageName: String, displayId: Int, pinnedTask: Int?): Boolean {
++        val taskId = pinnedTask ?: findTaskId(packageName) ?: run {
+             Ln.w("moveAppTaskToDisplay: no running task of $packageName")
+             return false
+         }

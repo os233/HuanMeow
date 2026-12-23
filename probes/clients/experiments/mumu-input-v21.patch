@@ -1,0 +1,303 @@
+diff --git a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+index dea8203..1bb763c 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
++++ b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.bridge;
+ 
+ 
+ import android.content.pm.PackageInfo;
++import com.aliothmoon.maafw.remote.internal.ProbeInput;
+ import android.os.SystemClock;
+ 
+ import com.aliothmoon.maafw.remote.internal.ActivityUtils;
+@@ -151,6 +152,7 @@ public final class DriverClass {
+     }
+ 
+     public static boolean inputText(byte[] utf8, int displayId) {
++        if (ProbeInput.restricted()) return false; // Touch-only probe: no global key or IME fallback.
+         return TextInputDispatcher.input(new String(utf8, StandardCharsets.UTF_8), displayId, targetPackage);
+     }
+ 
+@@ -197,7 +199,10 @@ public final class DriverClass {
+      * 报失败的话 MaaFramework 直接判节点失败，不会再识别一轮重点
+      */
+     public static boolean touchDown(int x, int y, int contact, int displayId) {
+-        InputControlUtils.TouchResult result = InputControlUtils.down(x, y, contact, displayId);
++        InputControlUtils.TouchResult result = ProbeInput.restricted()
++                ? (ProbeInput.touch("task", "down", x, y, contact, displayId)
++                    ? InputControlUtils.TouchResult.DELIVERED : InputControlUtils.TouchResult.FAILED)
++                : InputControlUtils.down(x, y, contact, displayId);
+         if (result == InputControlUtils.TouchResult.DELIVERED) {
+             downAt.put(contact, SystemClock.uptimeMillis());
+             moved.remove(contact);
+@@ -207,6 +212,7 @@ public final class DriverClass {
+ 
+     public static boolean touchMove(int x, int y, int contact, int displayId) {
+         moved.put(contact, Boolean.TRUE);
++        if (ProbeInput.restricted()) return ProbeInput.touch("task", "move", x, y, contact, displayId);
+         return InputControlUtils.move(x, y, contact, displayId);
+     }
+ 
+@@ -230,10 +236,12 @@ public final class DriverClass {
+                     ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d",
+                     swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId));
+         }
++        if (ProbeInput.restricted()) return ProbeInput.touch("task", "up", x, y, contact, displayId);
+         return InputControlUtils.up(x, y, contact, displayId);
+     }
+ 
+     public static boolean keyDown(int keyCode, int displayId) {
++        if (ProbeInput.restricted()) return false; // Touch-only probe: no global key or IME fallback.
+         Ln.i(TAG + ": keyDown(keyCode=" + keyCode + ", displayId=" + displayId + ")");
+         boolean result = InputControlUtils.keyDown(keyCode, displayId);
+         Ln.i(TAG + ": keyDown result=" + result);
+@@ -241,6 +249,7 @@ public final class DriverClass {
+     }
+ 
+     public static boolean keyUp(int keyCode, int displayId) {
++        if (ProbeInput.restricted()) return false; // Touch-only probe: no global key or IME fallback.
+         Ln.i(TAG + ": keyUp(keyCode=" + keyCode + ", displayId=" + displayId + ")");
+         boolean result = InputControlUtils.keyUp(keyCode, displayId);
+         Ln.i(TAG + ": keyUp result=" + result);
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt b/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt
+index 5ed61d4..6aba58b 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt
+@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
+ import com.aliothmoon.maafw.remote.internal.ActivityUtils
+ import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
+ import com.aliothmoon.maafw.remote.internal.AppWatchdog
++import com.aliothmoon.maafw.remote.internal.ProbeInput
+ import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
+ import com.aliothmoon.maafw.remote.internal.GestureRecorder
+ import com.aliothmoon.maafw.remote.internal.PermissionGrantHelper
+@@ -421,13 +422,22 @@ class RemoteServiceImpl : RemoteService.Stub() {
+     // ── 预览上的手动操作；主屏模式下不接管输入 ──
+ 
+     override fun touchDown(x: Int, y: Int, contact: Int) =
+-        withVirtualDisplay { InputControlUtils.down(x, y, contact, it) }
++        withVirtualDisplay {
++            if (ProbeInput.restricted()) ProbeInput.touch("preview", "down", x, y, contact, it)
++            else InputControlUtils.down(x, y, contact, it)
++        }
+ 
+     override fun touchMove(x: Int, y: Int, contact: Int) =
+-        withVirtualDisplay { InputControlUtils.move(x, y, contact, it) }
++        withVirtualDisplay {
++            if (ProbeInput.restricted()) ProbeInput.touch("preview", "move", x, y, contact, it)
++            else InputControlUtils.move(x, y, contact, it)
++        }
+ 
+     override fun touchUp(x: Int, y: Int, contact: Int) =
+-        withVirtualDisplay { InputControlUtils.up(x, y, contact, it) }
++        withVirtualDisplay {
++            if (ProbeInput.restricted()) ProbeInput.touch("preview", "up", x, y, contact, it)
++            else InputControlUtils.up(x, y, contact, it)
++        }
+ 
+     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
+         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
+index 728e5fd..3406111 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
+@@ -63,11 +63,13 @@ object ActivityUtils {
+         if (pkg != CLOUD_YH_PACKAGE && !probe.bind(pkg, display, task.taskId)) return false
+         val verified = probe.matches(pkg, display, task.taskId) && probePage(display) != null
+         Ln.i("ProbeTarget verified=$verified pkg=$pkg display=$display task=${task.taskId}")
++        if (verified) ProbeInput.bind()
+         verified
+     }
+ 
+     internal fun releaseProbe() {
+         cloudWatch?.cancel()
++        ProbeInput.revoke()
+         probe.clear()
+     }
+     private const val CLOUD_YH_HOME = "com.pwrd.cloudgame.client_core.ui.HomeActivity"
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt
+new file mode 100644
+index 0000000..5832628
+--- /dev/null
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeInput.kt
+@@ -0,0 +1,117 @@
++package com.aliothmoon.maafw.remote.internal
++
++import android.os.Process
++import com.aliothmoon.maafw.bridge.InputControlUtils
++import com.aliothmoon.maafw.third.Ln
++import java.io.IOException
++
++internal data class ProbeSession(
++    val owner: ProbeTarget.Owner, val pid: Int, val generation: Long, val width: Int, val height: Int
++) {
++    fun accepts(current: ProbeSession?, display: Int, x: Int, y: Int): Boolean =
++        this == current && owner.display == display && display > 0 && owner.task > 0 &&
++            x in 0 until width && y in 0 until height
++
++    fun focused(dump: String, page: String): Boolean {
++        val global = dump.substringAfter("FocusedDisplayId: ", "").trimStart().takeWhile(Char::isDigit)
++            .toIntOrNull() ?: return false
++        if (global == owner.display || !dump.contains("FocusRequests:")) return false
++        val windows = dump.substringAfter("FocusedWindows:", "").substringBefore("FocusRequests:")
++        val row = windows.lineSequence().map { it.trim() }
++            .singleOrNull { it.startsWith("displayId=" + owner.display + ",") } ?: return false
++        return row.substringAfter("name='", "").substringAfter(' ', "").substringBefore("'") ==
++            owner.pkg + "/" + page
++    }
++}
++
++internal class ProbeGesture {
++    private val active = mutableSetOf<Int>()
++    private var source: String? = null
++    private var bound: ProbeSession? = null
++    private var activity: String? = null
++
++    fun step(session: ProbeSession, page: String, origin: String, kind: String, contact: Int): Boolean {
++        if (active.isNotEmpty() && (source != origin || bound != session || activity != page)) return false
++        return when (kind) {
++            "down" -> {
++                source = origin
++                bound = session
++                activity = page
++                active.add(contact)
++            }
++            "move" -> contact in active
++            "up" -> active.remove(contact)
++            else -> false
++        }
++    }
++}
++
++/** Only for the single-use MuMu debug lease. Serialize validation and injection with teardown. */
++object ProbeInput {
++    private var generation = 0L
++    private var session: ProbeSession? = null
++    private var gesture = ProbeGesture()
++
++    private fun snapshot(): ProbeSession? {
++        val owner = ActivityUtils.probe.owner ?: return null
++        val cfg = VirtualDisplayManager.getConfig()
++        if (owner.display != VirtualDisplayManager.getDisplayId() || owner.task <= 0) return null
++        return ProbeSession(owner, Process.myPid(), generation, cfg.width, cfg.height)
++    }
++
++    internal fun bind() {
++        check(session == null)
++        generation++
++        session = checkNotNull(snapshot())
++        Ln.i("ProbeInput bound $session")
++    }
++
++    internal fun revoke() {
++        val old = session ?: return
++        session = null
++        gesture = ProbeGesture()
++        InputControlUtils.cancel(old.owner.display)
++        Ln.i("ProbeInput revoked generation=$generation")
++    }
++
++    private fun focused(s: ProbeSession, page: String): Boolean {
++        // Phase 0B only. Check the actual input window, including non-activity overlays.
++        return try {
++            val p = ProcessBuilder("/system/bin/dumpsys", "-t", "1", "input").redirectErrorStream(true).start()
++            try {
++                val dump = p.inputStream.bufferedReader().use { it.readText() }
++                p.waitFor() == 0 && s.focused(dump, page)
++            } finally {
++                p.destroy()
++            }
++        } catch (e: IOException) {
++            Ln.e("ProbeInput focus unavailable", e)
++            false
++        } catch (e: InterruptedException) {
++            Thread.currentThread().interrupt()
++            false
++        }
++    }
++
++    @JvmStatic fun restricted() = ActivityUtils.restricted
++
++    @JvmStatic fun touch(origin: String, kind: String, x: Int, y: Int, contact: Int, display: Int): Boolean =
++        synchronized(DisplayLifecycle.lock) {
++            val s = session ?: return@synchronized false
++            val page = if (s.accepts(snapshot(), display, x, y)) ActivityUtils.probePage(display) else null
++            val allowed = page != null && focused(s, page) &&
++                gesture.step(s, page, origin, kind, contact)
++            val ok = allowed && when (kind) {
++                "down" -> InputControlUtils.down(x, y, contact, display) == InputControlUtils.TouchResult.DELIVERED
++                "move" -> InputControlUtils.move(x, y, contact, display)
++                "up" -> InputControlUtils.up(x, y, contact, display)
++                else -> false
++            }
++            if (!ok) {
++                gesture = ProbeGesture()
++                InputControlUtils.cancel(s.owner.display)
++            }
++            if (!ok || kind != "move") Ln.i("ProbeInput $origin $kind display=$display allowed=$allowed ok=$ok")
++            ok
++        }
++}
+diff --git a/app/src/main/java/com/aliothmoon/maafw/runner/PreviewPort.kt b/app/src/main/java/com/aliothmoon/maafw/runner/PreviewPort.kt
+index 3db9dcc..e60bde4 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/runner/PreviewPort.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/runner/PreviewPort.kt
+@@ -164,6 +164,9 @@ class RemotePreviewPort(
+     /** 手动触摸是 oneway，发不出去就算了；预览本来就是尽力而为 */
+     private inline fun withService(action: (RemoteService) -> Unit) {
+         val service = servicePort.serviceOrNull() ?: return
++        synchronized(this) {
++            if (service !== handedTo || current.get() == null) return
++        }
+         runCatching { action(service) }.onFailure { Timber.w(it, "Preview touch failed") }
+     }
+ 
+diff --git a/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt b/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt
+new file mode 100644
+index 0000000..3b9acf8
+--- /dev/null
++++ b/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeInputTest.kt
+@@ -0,0 +1,43 @@
++package com.aliothmoon.maafw.remote.internal
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class ProbeInputTest {
++    private val s = ProbeSession(ProbeTarget.Owner(ProbeTarget.CLOUD, 27, 168), 120, 1, 1920, 1080)
++    private val page = "com.pwrd.cloudgame.client_core.ui.HomeActivity"
++    private val dump = """FocusedDisplayId: 0
++        FocusedWindows:
++        displayId=27, name='d0ff873 com.pwrd.cloud.yh.laohu/$page'
++        FocusRequests:"""
++
++    @Test fun windowMustBeUnambiguousAndNotGloballyFocused() {
++        assertTrue(s.focused(dump, page))
++        assertFalse(s.focused(dump.replace("Id: 0", "Id: 27"), page))
++        assertFalse(s.focused(dump.replace(page, "Settings"), page))
++        assertFalse(s.focused(dump.replace("FocusRequests:", ""), page))
++        assertFalse(s.focused(dump.replace("FocusRequests:", "displayId=27, name='a overlay'\nFocusRequests:"), page))
++    }
++
++    @Test fun staleOrInvalidSamples() {
++        assertTrue(s.accepts(s, 27, 1919, 1079))
++        for (old in listOf(null, s.copy(pid=121), s.copy(generation=2), s.copy(width=720),
++                s.copy(owner=s.owner.copy(task=170)))) assertFalse(s.accepts(old, 27, 0, 0))
++        assertFalse(s.accepts(s, 0, 0, 0))
++        assertFalse(s.accepts(s, 28, 0, 0))
++        assertFalse(s.accepts(s, 27, -1, 0))
++        assertFalse(s.accepts(s, 27, 0, 1080))
++    }
++
++    @Test fun gesturesNeverCrossASessionOrSource() {
++        val g = ProbeGesture()
++        assertFalse(g.step(s, page, "task", "up", 0))
++        assertTrue(g.step(s, page, "task", "down", 0))
++        assertFalse(g.step(s, page, "task", "down", 0))
++        assertFalse(g.step(s, page, "preview", "move", 0))
++        assertFalse(g.step(s.copy(generation=2), page, "task", "up", 0))
++        assertFalse(g.step(s, "player", "task", "move", 0))
++        assertTrue(g.step(s, page, "task", "move", 0))
++        assertTrue(g.step(s, page, "task", "up", 0))
++    }
++}

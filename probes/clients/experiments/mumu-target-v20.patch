@@ -1,0 +1,238 @@
+diff --git a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+index 049c175..dea8203 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
++++ b/app/src/main/java/com/aliothmoon/maafw/bridge/DriverClass.java
+@@ -45,6 +45,7 @@ public final class DriverClass {
+     public static boolean startApp(String packageName, int displayId, boolean forceStop) {
+         Ln.i(TAG + String.format(Locale.US, "%s %d %b", packageName, displayId, forceStop));
+         logTargetAppInfo(packageName, displayId, forceStop);
++        if (!ActivityUtils.reserveProbe(packageName, displayId)) return false;
+         targetPackage = ActivityUtils.packageNameOf(packageName);
+         if (displayId == PrimaryDisplayManager.DISPLAY_ID) {
+             return ActivityUtils.startApp(packageName, displayId, forceStop);
+@@ -66,6 +67,7 @@ public final class DriverClass {
+             ret = startAndPin(packageName, target, displayId, forceStop);
+         }
+         if (ret) {
++            if (!ActivityUtils.verifyProbe(target, displayId)) return false;
+             awaitFirstFrame();
+             GameFpsMonitor.start(target);
+         }
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt b/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt
+index 4ea90df..5ed61d4 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt
+@@ -175,7 +175,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
+     }
+ 
+     override fun stopTargetApp(): Boolean {
+-        val target = AppWatchdog.targetPackage ?: run {
++        val target = (if (ActivityUtils.restricted) ActivityUtils.probe.owner?.pkg else AppWatchdog.targetPackage) ?: run {
+             Ln.i("$TAG: stopTargetApp skipped, watchdog never acquired a target")
+             return false
+         }
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
+index 65aa8cc..728e5fd 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ActivityUtils.kt
+@@ -34,7 +34,42 @@ object ActivityUtils {
+     private const val APP_PIN_TIMEOUT_MS = 10_000L
+     private const val APP_PIN_POLL_INTERVAL_MS = 500L
+ 
+-    private const val CLOUD_YH_PACKAGE = "com.pwrd.cloud.yh.laohu"
++    private const val CLOUD_YH_PACKAGE = ProbeTarget.CLOUD
++    internal val probe = ProbeTarget()
++    internal val restricted get() = com.aliothmoon.maafw.root.TrustedScreen.enabled()
++
++    @JvmStatic fun reserveProbe(pkg: String, display: Int): Boolean = synchronized(DisplayLifecycle.lock) {
++        if (!restricted) return true
++        display == VirtualDisplayManager.getDisplayId() && probe.reserve(pkg, display)
++    }
++
++    @Suppress("DEPRECATION")
++    internal fun probePage(display: Int): String? {
++        val am = FakeContext.get().getSystemService(ActivityManager::class.java) ?: return null
++        val tasks = am.getRunningTasks(100).filter { getTaskDisplayId(it) == display }
++        val task = tasks.firstOrNull() ?: return null
++        val top = task.topActivity ?: return null
++        if (!probe.matches(top.packageName, display, task.taskId) ||
++            !isTaskVisible(task) || tasks.drop(1).any(::isTaskVisible)) return null
++        if (top.packageName == CLOUD_YH_PACKAGE &&
++            top.className != CLOUD_YH_HOME && top.className != CLOUD_YH_PLAYER) return null
++        return top.className
++    }
++
++    @JvmStatic fun verifyProbe(pkg: String, display: Int): Boolean = synchronized(DisplayLifecycle.lock) {
++        if (!restricted) return true
++        val task = findRecentTask(pkg) ?: return false
++        if (display != VirtualDisplayManager.getDisplayId() || getTaskDisplayId(task) != display) return false
++        if (pkg != CLOUD_YH_PACKAGE && !probe.bind(pkg, display, task.taskId)) return false
++        val verified = probe.matches(pkg, display, task.taskId) && probePage(display) != null
++        Ln.i("ProbeTarget verified=$verified pkg=$pkg display=$display task=${task.taskId}")
++        verified
++    }
++
++    internal fun releaseProbe() {
++        cloudWatch?.cancel()
++        probe.clear()
++    }
+     private const val CLOUD_YH_HOME = "com.pwrd.cloudgame.client_core.ui.HomeActivity"
+     private const val CLOUD_YH_PLAYER = "com.pwrd.cloudgame.client_core.CloudGameActivity"
+     // MuMu 上播放器首次创建期间迁屏会触发 Activity 重建，旧窗口的延迟弹窗可能失效。
+@@ -126,6 +161,8 @@ object ActivityUtils {
+     @JvmStatic
+     fun forceStop(packageName: String, displayId: Int): Boolean {
+         val targetPackage = packageNameOf(packageName)
++        if (restricted && (probe.owner?.pkg != targetPackage ||
++                displayId != VirtualDisplayManager.getDisplayId() || probePage(displayId) == null)) return false
+         val occupiesDisplay = when (val current = getAppDisplayId(targetPackage)) {
+             null -> lastLaunched == (targetPackage to displayId)
+             else -> current == displayId
+@@ -354,6 +391,7 @@ object ActivityUtils {
+                 if (movedTask != null && task.taskId != movedTask) return false
+                 if (current == displayId) {
+                     Ln.i("CloudHome: verified task=${task.taskId} display=$displayId")
++                    if (restricted && !probe.bind(CLOUD_YH_PACKAGE, displayId, task.taskId)) return false
+                     watchCloudTask(task.taskId, displayId)
+                     return true
+                 }
+@@ -361,7 +399,7 @@ object ActivityUtils {
+                     if (movedTask != null) return false
+                     movedTask = task.taskId
+                     Ln.w("CloudHome: repin task=$movedTask from $current to $displayId")
+-                    if (!repinAppToDisplay(CLOUD_YH_PACKAGE, displayId)) return false
++                    if (!repinAppToDisplay(CLOUD_YH_PACKAGE, displayId, movedTask)) return false
+                     continue
+                 }
+             }
+@@ -399,7 +437,13 @@ object ActivityUtils {
+                         if (visibilityReadable && !isTaskVisible(ready)) continue
+                     }
+                     Ln.w("CloudWatch: repin $page task=$taskId from 0 to $displayId")
+-                    if (!repinAppToDisplay(CLOUD_YH_PACKAGE, displayId, taskId)) break
++                    val moved = synchronized(DisplayLifecycle.lock) {
++                        isActive && VirtualDisplayManager.getDisplayId() == displayId &&
++                            (!restricted || (probe.matches(CLOUD_YH_PACKAGE, displayId, taskId) &&
++                                probeDisplay(displayId) == DisplayOccupancy.Empty)) &&
++                            repinAppToDisplay(CLOUD_YH_PACKAGE, displayId, taskId)
++                    }
++                    if (!moved) break
+                     // 系统可能在进程崩溃后一段时间内仍保留原任务记录。
+                     if (page == CLOUD_YH_PLAYER) delay(PLAYER_RECHECK_MS)
+                     val after = findRecentTask(CLOUD_YH_PACKAGE)
+@@ -427,7 +471,7 @@ object ActivityUtils {
+      */
+     @JvmStatic
+     fun repinAppToDisplay(packageName: String, displayId: Int): Boolean =
+-        repinAppToDisplay(packageName, displayId, null)
++        !restricted && repinAppToDisplay(packageName, displayId, null)
+ 
+     private fun repinAppToDisplay(packageName: String, displayId: Int, pinnedTask: Int?): Boolean {
+         if (moveAppTaskToDisplay(packageName, displayId, pinnedTask)) {
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/AppWatchdog.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/AppWatchdog.kt
+index 1eebff0..676e126 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/AppWatchdog.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/AppWatchdog.kt
+@@ -103,6 +103,15 @@ object AppWatchdog {
+             _state.value = STATE_IDLE
+             return
+         }
++        if (ActivityUtils.restricted) {
++            // Only CloudWatch may move a pinned task. Never learn a target from occupancy.
++            val owner = ActivityUtils.probe.owner ?: return
++            targetPackage = owner.pkg
++            if (owner.task > 0) {
++                _state.value = if (ActivityUtils.probePage(displayId) != null) STATE_WATCHING else STATE_DISPLAY_DRIFT
++            }
++            return
++        }
+         val top = (ActivityUtils.probeDisplay(displayId) as? ActivityUtils.DisplayOccupancy.Occupied)?.topPackage
+         if (top != null) {
+             if (targetPackage == null) Ln.i("AppWatchdog: target acquired: $top")
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeTarget.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeTarget.kt
+new file mode 100644
+index 0000000..c359929
+--- /dev/null
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/ProbeTarget.kt
+@@ -0,0 +1,31 @@
++package com.aliothmoon.maafw.remote.internal
++
++/** A trusted MuMu screen is single-use. A covering activity must never become its owner. */
++internal class ProbeTarget {
++    data class Owner(val pkg: String, val display: Int, val task: Int = -1)
++
++    @Volatile var owner: Owner? = null
++        private set
++
++    @Synchronized fun reserve(pkg: String, display: Int): Boolean {
++        if (display <= 0 || owner != null || pkg !in setOf(CLOUD, NATIVE)) return false
++        owner = Owner(pkg, display)
++        return true
++    }
++
++    @Synchronized fun bind(pkg: String, display: Int, task: Int): Boolean {
++        if (task <= 0 || owner != Owner(pkg, display)) return false
++        owner = Owner(pkg, display, task)
++        return true
++    }
++
++    fun matches(pkg: String?, display: Int, task: Int): Boolean =
++        task > 0 && pkg != null && owner == Owner(pkg, display, task)
++
++    @Synchronized fun clear() { owner = null }
++
++    companion object {
++        const val CLOUD = "com.pwrd.cloud.yh.laohu"
++        const val NATIVE = "com.hottagames.yh.laohu"
++    }
++}
+diff --git a/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt b/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt
+index c44779d..229e303 100644
+--- a/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt
++++ b/app/src/main/java/com/aliothmoon/maafw/remote/internal/VirtualDisplayManager.kt
+@@ -110,6 +110,7 @@ object VirtualDisplayManager {
+     }
+ 
+     private fun releaseResources() {
++        ActivityUtils.releaseProbe()
+         virtualDisplay.getAndSet(null)?.release?.invoke()
+         NativeBridgeLib.releaseNativeCapturer()
+         displayId.set(DISPLAY_NONE)
+diff --git a/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeTargetTest.kt b/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeTargetTest.kt
+new file mode 100644
+index 0000000..1716033
+--- /dev/null
++++ b/app/src/test/java/com/aliothmoon/maafw/remote/internal/ProbeTargetTest.kt
+@@ -0,0 +1,32 @@
++package com.aliothmoon.maafw.remote.internal
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class ProbeTargetTest {
++    private val target = ProbeTarget()
++    private val cloud = ProbeTarget.CLOUD
++
++    @Test fun overlayCannotBecomeOwner() {
++        assertFalse(target.reserve("com.android.settings", 27))
++        assertTrue(target.reserve(cloud, 27))
++        assertFalse(target.reserve(ProbeTarget.NATIVE, 27))
++        assertTrue(target.bind(cloud, 27, 168))
++        assertFalse(target.matches("com.android.settings", 27, 170))
++        assertFalse(target.matches(null, 27, 168))
++        assertTrue(target.matches(cloud, 27, 168))
++    }
++
++    @Test fun wrongScreenAndReplacementTaskFailClosed() {
++        assertFalse(target.reserve(cloud, 0))
++        assertTrue(target.reserve(cloud, 27))
++        assertFalse(target.bind(cloud, 28, 168))
++        assertFalse(target.bind(cloud, 27, -1))
++        assertTrue(target.bind(cloud, 27, 168))
++        assertFalse(target.bind(cloud, 27, 169))
++        assertFalse(target.matches(cloud, 27, 169))
++        assertFalse(target.matches(cloud, 0, 168))
++        target.clear()
++        assertFalse(target.matches(cloud, 27, 168))
++    }
++}

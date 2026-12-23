@@ -1,0 +1,113 @@
+# MaaFwApp 宿主补丁
+
+仅用于环喵客户端探针的 MuMu Android 15 x86_64 调试实验。补丁止于 **v22**。**v24** 是打包大厅 PI 的调试 APK 的 versionCode。两者共享下列宿主源码。v24 曾在第十轮大厅测试中意外进入串流，原因未查明。本文只覆盖离线构建和测试，不安装或启动应用。勿将模拟器结果作为免 Root 真机验收。
+
+## 上游与修改来源
+
+- Android 宿主来自 Aliothmoon 和 [MaaFwApp 贡献者](https://github.com/Aliothmoon/MaaFwApp/graphs/contributors)，基线为 [v0.3.0](https://github.com/Aliothmoon/MaaFwApp/tree/66ba63ed6f7beb5bfaa712737f8a30715388c227)，保留上游 [GNU AGPL v3 许可文本](https://github.com/Aliothmoon/MaaFwApp/blob/v0.3.0/LICENSE)及原有署名。原文件位于上游 [app/src](https://github.com/Aliothmoon/MaaFwApp/tree/v0.3.0/app/src)，各补丁的 `diff --git` 头列出具体路径。
+- 补丁由 HuanMeow（环喵）项目维护，2026-12-23 整理，按本仓库 [AGPL-3.0-only](../../LICENSE) 提供。下表描述环喵的下游改动。
+- 运行库使用 MaaXYZ 和贡献者的 [MaaFramework v6.0.0](https://github.com/MaaXYZ/MaaFramework/tree/v6.0.0)，见[上游许可](https://github.com/MaaXYZ/MaaFramework/blob/v6.0.0/LICENSE.md)。本补丁链只修改 MaaFwApp。Shizuku 提供 shell 服务，未修改 Shizuku 源码。
+
+## 应用顺序
+
+| 顺序 | 补丁 | 作用 |
+| --- | --- | --- |
+| 1 | [cloud-repin](maafwapp-v0.3.0-cloud-repin.patch) | 跟踪云客户端任务并处理窗口迁屏 |
+| 2 | [v10](experiments/mumu-cloud-home-v10.patch) | 指定屏启动云客户端大厅，处理窗口尺寸 |
+| 3 | [v15](experiments/mumu-trusted-v15.patch) | 引入受限调试环境的临时 Root 路径，仅作中间差异 |
+| 4 | [v19](experiments/mumu-restricted-v19.patch) | 撤销保留 Root 身份的启动分支，改为一次性建屏与 shell 服务交接 |
+| 5 | [v20](experiments/mumu-target-v20.patch) | 按包名、屏号和任务号登记目标，限制复用 |
+| 6 | [v21](experiments/mumu-input-v21.patch) | 保护任务与预览触控，目标失效时取消手势 |
+| 7 | [v22](experiments/mumu-focus-v22.patch) | 严格解析焦点快照，拒绝缺失、冲突和错序字段 |
+
+只构建完整链。v19 依赖 v15 的上下文，完成后 `app/src/main/native/launcher.c` 应与上游完全相同。不要混入 v8、v11、v12 或按文件名排序通配应用。失败时丢弃本次隔离副本，另建干净副本重试，保留原工作区。
+
+## 离线重放
+
+从环喵根目录运行 PowerShell。下例假定 `.build/MaaFwApp` 是已有 v0.3.0 标签的本地 Git 仓库。选择尚不存在的输出目录。命令只在副本中暂存补丁结果，最终用完整 Git 树校验路径、文件模式和内容。
+
+```powershell
+git clone --no-hardlinks --branch v0.3.0 .build/MaaFwApp .build/0B23/host
+if ($LASTEXITCODE) { throw 'Clone failed' }
+$ErrorActionPreference = 'Stop'
+$source = (Resolve-Path .build/0B23/host).Path
+$base = '66ba63ed6f7beb5bfaa712737f8a30715388c227'
+if ((git -C $source rev-parse HEAD) -ne $base -or
+    (git -C $source rev-parse 'v0.3.0^{commit}') -ne $base) { throw 'Wrong MaaFwApp revision' }
+$dirty = git -C $source status --porcelain
+if ($LASTEXITCODE -or $dirty) { throw 'Use a fresh checkout' }
+$chain = @(
+    'maafwapp-v0.3.0-cloud-repin.patch'
+    'experiments/mumu-cloud-home-v10.patch'
+    'experiments/mumu-trusted-v15.patch'
+    'experiments/mumu-restricted-v19.patch'
+    'experiments/mumu-target-v20.patch'
+    'experiments/mumu-input-v21.patch'
+    'experiments/mumu-focus-v22.patch'
+)
+foreach ($name in $chain) {
+    $patch = (Resolve-Path "probes/clients/$name").Path
+    git -C $source apply --index --check --whitespace=error $patch
+    if ($LASTEXITCODE) { throw "Check failed $name" }
+    git -C $source apply --index --whitespace=error $patch
+    if ($LASTEXITCODE) { throw "Apply failed $name" }
+    Write-Output "OK $name"
+}
+git -C $source diff --cached --check
+if ($LASTEXITCODE) { throw 'Invalid diff' }
+git -C $source diff --cached --stat
+$tree = git -C $source write-tree
+if ($LASTEXITCODE -or $tree -ne 'dd2b452d4ed00df516c45c9e0ba7af6fd5c54b69') {
+    throw 'Unexpected patched tree'
+}
+```
+
+预期共改动 15 个文件，新增 823 行，删除 18 行。补丁以 LF 保存，空白上下文行的单个前导空格属于统一差异格式。检查新增代码空白使用上面的 `--whitespace=error` 和宿主副本的 `diff --cached --check`。
+
+## 离线构建与验证
+
+需已缓存上游 Gradle Wrapper、构建依赖、Android SDK、NDK 28.0.13004108，以及 MaaFramework v6.0.0 的 Android aarch64 和 x86_64 压缩包。将两份压缩包放入新副本根目录的 `.maa-cache/`。以下命令在同一个 PowerShell 会话执行，仅使用[客户端配方](profile-mumu.yaml)。版本覆盖脚本留在隔离目录，避免修改上游构建文件。
+
+```powershell
+python -B "$source/scripts/setup_maa_framework.py" --skip-download --tag v6.0.0
+if ($LASTEXITCODE -or (Get-Content "$source/.maafwversion" -Raw).Trim() -ne 'v6.0.0') {
+    throw 'Check MaaFramework cache'
+}
+@'
+beforeProject { p ->
+    if (p.path == ':app') {
+        p.pluginManager.withPlugin('maafw.android.application') {
+            p.android.defaultConfig.versionCode = 24
+        }
+    }
+}
+'@ | Set-Content "$source/../probe.gradle" -Encoding ASCII
+$env:ANDROID_HOME = Join-Path $env:USERPROFILE 'AppData\Local\Android\Sdk'
+$env:BUILD_NDK_VERSION = '28.0.13004108'
+$env:PI_PROFILE = (Resolve-Path probes/clients/profile-mumu.yaml).Path
+Push-Location $source
+try {
+    $common = @('--offline','--max-workers=4','--console=plain')
+    .\gradlew.bat @common -I ../probe.gradle :app:assembleDebug :app:testDebugUnitTest --rerun --tests "*Probe*Test" --tests "*VirtualDisplayManagerTest" --tests "*WatchdogStateTest" --tests "*StaleFrameDetectorTest"
+    if ($LASTEXITCODE) { throw 'Targeted checks failed' }
+    .\gradlew.bat @common -I ../probe.gradle :app:testDebugUnitTest --rerun
+    $mumuExit = $LASTEXITCODE
+    $env:PI_PROFILE = $null
+    .\gradlew.bat @common :app:testDebugUnitTest --rerun
+    Write-Output "MuMu exit $mumuExit, default exit $LASTEXITCODE"
+} finally { Pop-Location }
+```
+
+运行默认配方前如需保留 MuMu 报告，先复制 `app/build/test-results/testDebugUnitTest`。默认对照使用同一份宿主源码，清空进程内 `PI_PROFILE` 并去掉初始化脚本。调试签名和 APK 摘要可能因构建环境变化，勿直接沿用历史设备绑定或放宽控制端的摘要检查。
+
+## 2026-12-23 离线结果
+
+| 检查 | 通过 | 跳过 | 失败 |
+| --- | ---: | ---: | ---: |
+| MuMu 构建与定向单测 | 31 | 0 | 0 |
+| MuMu 全量单测 | 1279 | 4 | 2 |
+| 默认全量单测 | 1280 | 5 | 0 |
+
+MuMu 全量退出码为 1。[ResolutionPresetsTest](https://github.com/Aliothmoon/MaaFwApp/blob/v0.3.0/app/src/test/java/com/aliothmoon/maafw/runner/ResolutionPresetsTest.kt) 第 19、25 行预期内置档位，MuMu 配方覆盖为 1920×1080、480 dpi。两项断言与整理前的 v24 一致。默认对照退出码为 0。
+
+本机产物包名为 `com.aliothmoon.maafw.huanmeowclients`，versionCode 为 24。验签通过，`assets/pi.zip` 中的入口和两份 Pipeline 与客户端源码逐字节一致。APK SHA-256 为 `62443281f6e03bb3bc5221f27b1e2a3f7e3f8c12605c9708a60778bd5367c485`，与整理前一致。未验证设备端行为。
