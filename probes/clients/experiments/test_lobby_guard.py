@@ -19,6 +19,45 @@ ACTIVE = TABLE + f"62228 {PACKAGE}\n"
 DATA = Path(__file__).resolve().parents[3] / ".build/0B22"
 
 
+class WindowTests(unittest.TestCase):
+    header = f"""FocusedDisplayId: {B.host}
+FocusedApplications:
+FocusedWindows:
+  displayId={B.host}, name='abc {HOST}'
+  displayId={B.game}, name='def {LOBBY}'
+FocusRequests:
+"""
+    display = f"Display: {B.game}\n  Windows:\n"
+    lobby = (f"    1: name=def {LOBBY}, id=10, displayId={B.game}, inputConfig=0x0, "
+             f"applicationInfo.name=ActivityRecord{{123 u0 {LOBBY} t{B.task}}}, ownerPid={B.client},\n")
+    child = lobby.replace("1: name=def", "2: name=abc1").replace("id=10", "id=11")
+
+    def test_same_owner_popup_and_inert_system_window(self):
+        pointer = (f"    0: name=aaa PointerLocation - display {B.game}, id=9, displayId={B.game}, "
+                   f"inputConfig=NO_INPUT_CHANNEL | NOT_FOCUSABLE, applicationInfo.name=, ownerPid={B.system},\n")
+        B.window(self.header + self.display + pointer + self.lobby + self.child)
+        with self.assertRaises(Alarm):
+            B.window(self.header + self.display + pointer.replace("NO_INPUT_CHANNEL", "0x0") + self.lobby)
+        with self.assertRaises(Alarm):
+            B.window(self.header + self.display + pointer.replace("aaa", "def") + self.lobby)
+
+    def test_reject_conflicts_in_either_order(self):
+        for bad in (self.child.replace(f"t{B.task}}}", "t999}"),
+                    self.child.replace(f"ownerPid={B.client}", "ownerPid=999"),
+                    self.child.replace("ownerPid=", "ownerPid=999, ownerPid="),
+                    self.child.replace(LOBBY, "other/.Overlay"), self.lobby):
+            for rows in (bad + self.lobby, self.lobby + bad):
+                with self.subTest(rows=rows), self.assertRaises(Alarm):
+                    B.window(self.header + self.display + rows)
+
+    def test_history_and_unfocused_windows_cannot_prove_ownership(self):
+        for rows in (self.lobby, self.lobby + self.display + self.child,
+                     self.display + self.lobby + self.display + self.lobby,
+                     self.display + self.child + "Display: 9\n  Windows:\n" + self.lobby):
+            with self.subTest(rows=rows), self.assertRaises(Alarm):
+                B.window(self.header + rows)
+
+
 class GuardTests(unittest.TestCase):
     def test_watch_rejects_running_outside_task(self):
         for finished in (False, True):
@@ -212,6 +251,12 @@ class IncidentTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             B.window((DATA / "safety.state").read_text(encoding="utf8"))
         state = (DATA / "r10Start.state").read_text(encoding="utf8")
+        B.window(state)
+        row, = [line for line in state.splitlines() if f"displayId={B.game}," in line
+                and f"ownerPid={B.client}," in line and LOBBY in line]
+        conflict = row.replace(f"ownerPid={B.client},", "ownerPid=999,").replace("t190}", "t999}")
+        with self.assertRaises(Alarm):
+            B.window(state.replace(row, conflict + "\n" + row))
         for bad in (state.replace("t190}", "t191}"), state.replace("FocusedDisplayId: 47", "FocusedDisplayId: 49")):
             with self.assertRaises(RuntimeError):
                 B.window(bad)

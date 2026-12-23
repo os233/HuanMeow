@@ -43,11 +43,13 @@ class Focus:
         self.top = int(match[1])
         self.apps = "\n".join(lines[apps + 1:windows])
         self.windows = {}
+        self.window_ids = {}
         for line in lines[windows + 1:end]:
-            row = re.fullmatch(r"displayId=(0|[1-9][0-9]{0,9}), name='[0-9a-fA-F]+ ([^']+)'", line)
+            row = re.fullmatch(r"displayId=(0|[1-9][0-9]{0,9}), name='([0-9a-fA-F]+) ([^']+)'", line)
             if not row or int(row[1]) > 2147483647 or int(row[1]) in self.windows:
                 raise RuntimeError("Invalid or duplicate focused window")
-            self.windows[int(row[1])] = row[2]
+            self.window_ids[int(row[1])] = row[2]
+            self.windows[int(row[1])] = row[3]
         if self.top not in self.windows:
             raise RuntimeError("Missing globally focused window")
 

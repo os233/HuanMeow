@@ -173,6 +173,70 @@ class BatchTests(unittest.TestCase):
             self.simulate(d)
         self.assertEqual(d.taps, 3)
 
+    def test_recheck_after_monitor_request_before_arming(self):
+        for fault, reason in (("task", "unsafe task selection"), ("config", "preflight changed"),
+                              ("history", "preflight changed"), ("window", "window changed"),
+                              ("client", "client changed"), ("slow", "lost monitor before tap")):
+            with self.subTest(fault=fault):
+                root = self.root / fault
+                root.mkdir()
+                d = Device(root)
+                folder = d.args.output / "r01"
+                original = d.shell
+
+                def changed(cmd):
+                    response = original(cmd)
+                    if not (folder / "request").exists():
+                        return response
+                    if cmd.startswith("run-as "):
+                        if fault == "task":
+                            return response.replace("LobbyProbe", "LaunchCloud")
+                        if fault == "config":
+                            cfg = json.loads(response)["config"]
+                            cfg["activeConfigurationId"] = cfg["configurations"][0]["id"] = 2
+                            return json.dumps({"config": cfg})
+                        if fault == "slow":
+                            d.now += 2000
+                    if fault == "history" and cmd.startswith("tail "):
+                        return response.replace('"task_id": 1', '"task_id": 2')
+                    if fault == "window" and cmd == "dumpsys input":
+                        return "changed"
+                    if fault == "client" and cmd.startswith("ps "):
+                        return ACTIVE.replace(str(B.client), "999")
+                    return response
+
+                def check_window(state):
+                    if state == "changed":
+                        raise Alarm("window changed")
+
+                d.shell = changed
+                with patch.object(batch.Binding, "window", side_effect=check_window), \
+                        self.assertRaisesRegex(Alarm, reason):
+                    self.simulate(d)
+                self.assertEqual(d.taps, 0)
+                self.assertFalse((folder / "armed").exists())
+                self.assertFalse((d.args.output / "r02").exists())
+                if fault == "client":
+                    self.assertEqual(d.stops, 0)
+
+    def test_task_switch_after_second_request_does_not_repeat_tap(self):
+        d = Device(self.root)
+        original = d.shell
+        second = d.args.output / "r02"
+
+        def switched(cmd):
+            response = original(cmd)
+            if cmd.startswith("run-as ") and (second / "request").exists():
+                return response.replace("LobbyProbe", "LaunchCloud")
+            return response
+
+        d.shell = switched
+        with self.assertRaisesRegex(Alarm, "unsafe task selection"):
+            self.simulate(d)
+        self.assertEqual(d.taps, 1)
+        self.assertFalse((second / "armed").exists())
+        self.assertFalse((d.args.output / "r03").exists())
+
     def test_abort_before_third(self):
         before_tap = ("no-ready", "transition-exit", "replay", "early-running")
         for fault in (*before_tap, "dead", "hang", "late-input", "no-pass", "early-pass", "bad-exit",

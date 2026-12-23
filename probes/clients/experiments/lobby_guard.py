@@ -44,10 +44,35 @@ class Binding:
         f.require_game(self.game, LOBBY)
         require(f.top == self.host and f.window(self.host) == HOST, "host focus")
         require("CloudGameActivity" not in state, "player window")
-        require(re.search(
-            rf"displayId={self.game}, .*applicationInfo.name=ActivityRecord\{{[^}}]* "
-            rf"{re.escape(LOBBY)} t{self.task}\}}, .*ownerPid={self.client},", state
-        ), "client task or pid changed")
+        # Only current InputDispatcher windows can prove ownership. A popup
+        # may share the lobby activity, but cannot introduce a different owner.
+        sections = re.split(r"(?m)^[ \t]*Display: ", state.partition("FocusRequests:")[2])[1:]
+        game = [s for s in sections if s.split("\n", 1)[0].strip() == str(self.game)]
+        require(len(game) == 1, "missing or duplicate game display")
+        parts = re.split(r"(?m)^[ \t]*Windows:[ \t]*\r?$", game[0])
+        require(len(parts) == 2, "missing or duplicate window list")
+        seen = set()
+        focused = False
+        for line in parts[1].splitlines():
+            if not re.match(r"\s*\d+:", line) and "displayId=" not in line:
+                continue
+            row = re.match(r"\s*\d+: name=([0-9a-fA-F]+) ([^,]+), id=\d+, displayId=(\d+), "
+                           r"inputConfig=([^,]+),", line)
+            require(row and row[3] == str(self.game) and row[1] not in seen, "invalid game window")
+            seen.add(row[1])
+            owners = re.findall(r", ownerPid=([^,]*)(?=,|$)", line)
+            apps = re.findall(r", applicationInfo\.name=([^,]*)(?=,|$)", line)
+            if row[2] in (f"PointerLocation - display {self.game}", "ActivityRecordInputSink " + LOBBY):
+                require("NO_INPUT_CHANNEL" in row[4].split(" | ") and owners == [str(self.system)]
+                        and apps == [""], "unexpected system window")
+                continue
+            require(row[2] == LOBBY and row[4] == "0x0" and owners == [str(self.client)]
+                    and len(apps) == 1 and re.fullmatch(
+                        rf"ActivityRecord\{{\S+ u0 {re.escape(LOBBY)} t{self.task}\}}", apps[0]),
+                    "client task or pid changed")
+            if row[1] == f.window_ids[self.game]:
+                focused = True
+        require(focused, "focused lobby window missing")
 
 
 class Guard:

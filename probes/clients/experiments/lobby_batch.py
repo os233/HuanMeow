@@ -13,7 +13,7 @@ import sys
 import time
 
 from lobby_guard import Alarm, Binding, HOST, require
-from watch_lobby import EXIT_BINDING_CHANGED, device_options, now_ms, processes, stop, verify
+from watch_lobby import BindingChanged, EXIT_BINDING_CHANGED, device_options, now_ms, processes, stop, verify
 
 APP = HOST.split("/")[0]
 ROOT = Path(__file__).resolve().parent
@@ -66,17 +66,17 @@ def completed(event, entry):
 
 
 def preflight(shell, b, previous):
-    cfg = json.loads(shell(f"run-as {APP} cat files/datastore/user_configuration.json"))["config"]
-    active, = [item for item in cfg["configurations"] if item["id"] == cfg["activeConfigurationId"]]
-    require([a["taskName"] for a in active["tasks"] if a["enabled"]] == ["LobbyProbe"],
-            "unsafe task selection")
     tasks, _ = task_log(shell, b)
     last = tasks[-1]
     require(completed(last, "LaunchCloud" if previous is None else "LobbyProbe"), "not idle")
     baseline = last[1]["task_id"]
     require(previous is None or baseline == previous, "unexpected task between rounds")
     b.window(shell("dumpsys input"))
-    return baseline
+    cfg = json.loads(shell(f"run-as {APP} cat files/datastore/user_configuration.json"))["config"]
+    active, = [item for item in cfg["configurations"] if item["id"] == cfg["activeConfigurationId"]]
+    require([a["taskName"] for a in active["tasks"] if a["enabled"]] == ["LobbyProbe"],
+            "unsafe task selection")
+    return baseline, active["id"]
 
 
 def result(shell, b, baseline):
@@ -113,7 +113,7 @@ def supervise(proc, shell, b, folder, previous, number, final, consumed):
     start = now_ms()
     last_sample = sent = finished = task = None
     ready = passed = popup = False
-    baseline = preflight(shell, b, previous)
+    baseline, config_id = preflight(shell, b, previous)
     require(proc.poll() is None, "watcher exited during preflight")
     requested = now_ms()
     (folder / "request").touch(exist_ok=False)
@@ -162,6 +162,9 @@ def supervise(proc, shell, b, folder, previous, number, final, consumed):
         else:
             require(now - last_sample < 2200, "watcher stalled")
             if sent is None:
+                # READY may arrive seconds after the original preflight.
+                verify(processes(shell), b)
+                require(preflight(shell, b, previous) == (baseline, config_id), "preflight changed")
                 require(proc.poll() is None and now_ms() - last_sample < 2000, "lost monitor before tap")
                 sent = now_ms()
                 (folder / "armed").touch(exist_ok=False)
@@ -197,6 +200,8 @@ def batch(args, shell, spawn=launch):
                 previous, consumed = supervise(proc, shell, b, folder, previous, number,
                                                number == args.rounds, consumed)
                 (folder / "pass.json").write_text(json.dumps({"task": previous}), encoding="utf8")
+    except BindingChanged as exc:
+        raise Alarm("STOP UNVERIFIED: " + str(exc)) from exc
     except BaseException:
         # A dead or frozen watcher cannot be trusted to perform its own stop.
         try:
